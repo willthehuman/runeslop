@@ -15,36 +15,85 @@ public class SimulationEngine
 	private final IntSupplier queueLimit;
 	private final IntSupplier planningMinutes;
 	private final IntSupplier memoryLimit;
+	private final IntSupplier socialRadius;
+	private final IntSupplier socialCooldownSeconds;
+	private final IntSupplier ambientConversationLines;
 	private final List<SimAgent> agents = new ArrayList<>();
 	private Random random;
 	private CastState castState;
+	private Pathfinder pathfinder;
+	private ResourceLocator resourceLocator;
+	private volatile WorldSnapshot worldSnapshot = WorldSnapshot.empty();
 	private long tickCount;
 	private long nextAmbientTick = 100;
+	private long nextConversationId = 1;
+	private ConversationSession conversation;
 
 	public SimulationEngine(SimulationListener listener, IntSupplier queueLimit,
 		IntSupplier planningMinutes, IntSupplier memoryLimit, long seed)
+	{
+		this(listener, queueLimit, planningMinutes, memoryLimit, () -> 12, () -> 10, () -> 3, seed);
+	}
+
+	public SimulationEngine(SimulationListener listener, IntSupplier queueLimit,
+		IntSupplier planningMinutes, IntSupplier memoryLimit, IntSupplier socialRadius,
+		IntSupplier socialCooldownSeconds, IntSupplier ambientConversationLines, long seed)
 	{
 		this.listener = listener;
 		this.queueLimit = queueLimit;
 		this.planningMinutes = planningMinutes;
 		this.memoryLimit = memoryLimit;
+		this.socialRadius = socialRadius;
+		this.socialCooldownSeconds = socialCooldownSeconds;
+		this.ambientConversationLines = ambientConversationLines;
 		this.random = new Random(seed);
 	}
 
 	public void load(CastState state, int population)
 	{
+		cancelConversation();
 		castState = state != null && state.isValid() ? state : CuratedCast.create();
 		agents.clear();
 		int count = Math.min(Math.max(1, population), castState.getAgents().size());
 		for (int i = 0; i < count; i++)
 		{
 			SimAgent agent = new SimAgent(castState.getAgents().get(i));
+			agent.setPathfinder(pathfinder);
+			agent.setResourceLocator(resourceLocator);
 			if (agent.getQueueSize() == 0)
 			{
 				addFallbackPlan(agent);
 			}
 			agents.add(agent);
 		}
+	}
+
+	public void setResourceLocator(ResourceLocator resourceLocator)
+	{
+		this.resourceLocator = resourceLocator;
+		for (SimAgent agent : agents)
+		{
+			agent.setResourceLocator(resourceLocator);
+		}
+	}
+
+	public void setPathfinder(Pathfinder pathfinder)
+	{
+		this.pathfinder = pathfinder;
+		for (SimAgent agent : agents)
+		{
+			agent.setPathfinder(pathfinder);
+		}
+	}
+
+	public void setWorldSnapshot(WorldSnapshot worldSnapshot)
+	{
+		this.worldSnapshot = worldSnapshot == null ? WorldSnapshot.empty() : worldSnapshot;
+	}
+
+	public WorldSnapshot getWorldSnapshot()
+	{
+		return worldSnapshot;
 	}
 
 	public List<SimAgent> getAgents()
@@ -81,6 +130,7 @@ public class SimulationEngine
 					agent.getRecord().getRelationships().merge(started.getTarget(), 1, Integer::sum);
 				}
 				listener.onSpeech(agent, started.getText());
+				handleConversationSpeech(agent, started);
 			}
 
 			if (agent.getQueueSize() <= 1 && !agent.isRoutineInFlight())
@@ -89,6 +139,7 @@ public class SimulationEngine
 			}
 		}
 		tickCount++;
+		advanceConversation();
 		if (agents.size() > 1 && tickCount >= nextAmbientTick)
 		{
 			requestAmbientConversation();
@@ -96,17 +147,44 @@ public class SimulationEngine
 		}
 	}
 
-	private void requestAmbientConversation()
+	void requestAmbientConversation()
 	{
-		SimAgent speaker = agents.get(random.nextInt(agents.size()));
-		if (speaker.isSocialInFlight())
+		if (conversation != null || agents.size() < 2)
 		{
 			return;
 		}
-		List<SimAgent> others = new ArrayList<>(agents);
-		others.remove(speaker);
-		others.sort(Comparator.comparingInt(other -> other.getPosition().distanceTo2D(speaker.getPosition())));
-		listener.onAmbientSocialNeeded(speaker, others.get(0));
+		long now = System.currentTimeMillis();
+		long cooldown = Math.max(0, socialCooldownSeconds.getAsInt()) * 1_000L;
+		List<AgentPair> pairs = new ArrayList<>();
+		for (int i = 0; i < agents.size(); i++)
+		{
+			SimAgent first = agents.get(i);
+			if (!sociallyAvailable(first, now, cooldown))
+			{
+				continue;
+			}
+			for (int j = i + 1; j < agents.size(); j++)
+			{
+				SimAgent second = agents.get(j);
+				int distance = first.getPosition().distanceTo2D(second.getPosition());
+				if (distance <= socialRadius.getAsInt() && sociallyAvailable(second, now, cooldown))
+				{
+					pairs.add(new AgentPair(first, second, distance));
+				}
+			}
+		}
+		if (pairs.isEmpty())
+		{
+			return;
+		}
+		pairs.sort(Comparator.comparingInt(AgentPair::getDistance));
+		int nearestCount = Math.min(3, pairs.size());
+		AgentPair pair = pairs.get(random.nextInt(nearestCount));
+		SimAgent speaker = random.nextBoolean() ? pair.first : pair.second;
+		SimAgent recipient = speaker == pair.first ? pair.second : pair.first;
+		conversation = new ConversationSession(nextConversationId++, speaker, recipient,
+			Math.max(1, Math.min(4, ambientConversationLines.getAsInt())), tickCount);
+		advanceConversation();
 	}
 
 	public void handleLocalChat(String message, WorldPoint player, int radius, double chanceMultiplier,
@@ -122,7 +200,8 @@ public class SimulationEngine
 		String lower = sanitized.toLowerCase(Locale.ROOT);
 		for (SimAgent agent : agents)
 		{
-			if (agent.isSocialInFlight() || now - agent.getLastSocialAt() < cooldownMillis)
+			if (agent.isSocialInFlight() || isConversationParticipant(agent)
+				|| now - agent.getLastSocialAt() < cooldownMillis)
 			{
 				continue;
 			}
@@ -152,6 +231,112 @@ public class SimulationEngine
 			agent.setLastSocialAt(now);
 			listener.onSocialNeeded(agent, sanitized);
 		}
+	}
+
+	public void conversationTurnFailed(long conversationId)
+	{
+		if (conversation == null || conversation.id != conversationId)
+		{
+			return;
+		}
+		if (conversation.lines.isEmpty())
+		{
+			addFallbackAmbient(conversation.speaker, conversation.recipient);
+		}
+		cancelConversation();
+	}
+
+	public void conversationTurnSkipped(long conversationId)
+	{
+		if (conversation != null && conversation.id == conversationId)
+		{
+			cancelConversation();
+		}
+	}
+
+	public boolean isConversationActive(long conversationId)
+	{
+		return conversation != null && conversation.id == conversationId;
+	}
+
+	public void cancelConversation()
+	{
+		if (conversation == null)
+		{
+			return;
+		}
+		long id = conversation.id;
+		for (SimAgent agent : agents)
+		{
+			agent.cancelConversationActions(id);
+		}
+		conversation = null;
+	}
+
+	private void advanceConversation()
+	{
+		if (conversation == null || conversation.requestInFlight || tickCount < conversation.replyDueTick)
+		{
+			return;
+		}
+		if (conversation.speaker.getPosition().distanceTo2D(conversation.recipient.getPosition())
+			> socialRadius.getAsInt())
+		{
+			cancelConversation();
+			return;
+		}
+		ConversationTurnRequest request = new ConversationTurnRequest(conversation.id,
+			conversation.speaker, conversation.recipient, conversation.lines,
+			conversation.lines.size() + 1, conversation.maxLines);
+		SocialRequestStatus status = listener.onAmbientTurnNeeded(request);
+		if (status == SocialRequestStatus.STARTED)
+		{
+			conversation.requestInFlight = true;
+			return;
+		}
+		if (status == SocialRequestStatus.UNAVAILABLE || tickCount >= conversation.requestDeadlineTick)
+		{
+			conversationTurnFailed(conversation.id);
+		}
+	}
+
+	private void handleConversationSpeech(SimAgent agent, SimAction action)
+	{
+		if (!action.isConversationAction() || conversation == null
+			|| action.getConversationId() != conversation.id)
+		{
+			return;
+		}
+		if (agent != conversation.speaker)
+		{
+			cancelConversation();
+			return;
+		}
+		conversation.lines.add(new ConversationLine(agent.getProfile().getName(), action.getText()));
+		long now = System.currentTimeMillis();
+		agent.setLastSocialAt(now);
+		conversation.recipient.setLastSocialAt(now);
+		conversation.requestInFlight = false;
+		if (conversation.lines.size() >= conversation.maxLines)
+		{
+			cancelConversation();
+			return;
+		}
+		SimAgent previousSpeaker = conversation.speaker;
+		conversation.speaker = conversation.recipient;
+		conversation.recipient = previousSpeaker;
+		conversation.replyDueTick = tickCount + 4 + random.nextInt(2);
+		conversation.requestDeadlineTick = conversation.replyDueTick + 10;
+	}
+
+	private boolean isConversationParticipant(SimAgent agent)
+	{
+		return conversation != null && (conversation.speaker == agent || conversation.recipient == agent);
+	}
+
+	private static boolean sociallyAvailable(SimAgent agent, long now, long cooldown)
+	{
+		return !agent.isSocialInFlight() && now - agent.getLastSocialAt() >= cooldown;
 	}
 
 	public void addFallbackReply(SimAgent agent, String message)
@@ -268,6 +453,47 @@ public class SimulationEngine
 		private double getScore()
 		{
 			return score;
+		}
+	}
+
+	private static final class AgentPair
+	{
+		private final SimAgent first;
+		private final SimAgent second;
+		private final int distance;
+
+		private AgentPair(SimAgent first, SimAgent second, int distance)
+		{
+			this.first = first;
+			this.second = second;
+			this.distance = distance;
+		}
+
+		private int getDistance()
+		{
+			return distance;
+		}
+	}
+
+	private static final class ConversationSession
+	{
+		private final long id;
+		private final int maxLines;
+		private final List<ConversationLine> lines = new ArrayList<>();
+		private SimAgent speaker;
+		private SimAgent recipient;
+		private long replyDueTick;
+		private long requestDeadlineTick;
+		private boolean requestInFlight;
+
+		private ConversationSession(long id, SimAgent speaker, SimAgent recipient, int maxLines, long nowTick)
+		{
+			this.id = id;
+			this.speaker = speaker;
+			this.recipient = recipient;
+			this.maxLines = maxLines;
+			this.replyDueTick = nowTick;
+			this.requestDeadlineTick = nowTick + 10;
 		}
 	}
 }

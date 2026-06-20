@@ -1,0 +1,131 @@
+package io.github.willthehuman.runeslop.sim;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import net.runelite.api.CollisionDataFlag;
+import net.runelite.api.coords.WorldPoint;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import org.junit.Test;
+
+public class GridPathfinderTest
+{
+	private static final int MIN_X = 3080;
+	private static final int MAX_X = 3100;
+	private static final int MIN_Y = 3220;
+	private static final int MAX_Y = 3240;
+
+	@Test
+	public void routesAroundBlockedStrip()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		// Vertical wall at x=3090 from y=3225..3235, with a gap at y=3236.
+		for (int y = 3225; y <= 3235; y++)
+		{
+			map.block(3090, y);
+		}
+		GridPathfinder finder = new GridPathfinder(map);
+
+		WorldPoint from = new WorldPoint(3085, 3230, 0);
+		WorldPoint to = new WorldPoint(3095, 3230, 0);
+		List<WorldPoint> path = finder.path(from, to);
+
+		assertFalse("expected a path around the wall", path.isEmpty());
+		assertEquals(to, path.get(path.size() - 1));
+		assertContiguousFrom(from, path);
+		for (WorldPoint tile : path)
+		{
+			assertFalse("path must not enter a blocked tile " + tile, map.isBlocked(tile.getX(), tile.getY()));
+		}
+	}
+
+	@Test
+	public void snapsGoalOutOfBlockedTile()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		map.block(3095, 3230); // the authored goal sits in "water"
+		GridPathfinder finder = new GridPathfinder(map);
+
+		WorldPoint from = new WorldPoint(3085, 3230, 0);
+		WorldPoint goal = new WorldPoint(3095, 3230, 0);
+		List<WorldPoint> path = finder.path(from, goal);
+
+		assertFalse(path.isEmpty());
+		WorldPoint end = path.get(path.size() - 1);
+		assertFalse("must not stand in the blocked goal tile", map.isBlocked(end.getX(), end.getY()));
+		assertTrue("snapped tile should be adjacent to the goal", end.distanceTo2D(goal) <= 2);
+	}
+
+	@Test
+	public void distinguishesUnreachableFromNavigationFallback()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		// Fully wall off the goal so A* cannot reach it.
+		for (int dx = -1; dx <= 1; dx++)
+		{
+			for (int dy = -1; dy <= 1; dy++)
+			{
+				if (dx != 0 || dy != 0)
+				{
+					map.block(3095 + dx, 3230 + dy);
+				}
+			}
+		}
+		GridPathfinder finder = new GridPathfinder(map);
+
+		WorldPoint from = new WorldPoint(3085, 3230, 0);
+		WorldPoint to = new WorldPoint(3095, 3230, 0);
+		List<WorldPoint> path = finder.path(from, to);
+		PathResult exact = finder.findPath(from, to);
+
+		assertFalse(path.isEmpty());
+		assertEquals(to, path.get(path.size() - 1));
+		assertContiguousFrom(from, path);
+		assertEquals(PathResult.Status.UNREACHABLE, exact.getStatus());
+	}
+
+	private static void assertContiguousFrom(WorldPoint from, List<WorldPoint> path)
+	{
+		WorldPoint previous = from;
+		for (WorldPoint tile : path)
+		{
+			int step = Math.max(Math.abs(tile.getX() - previous.getX()), Math.abs(tile.getY() - previous.getY()));
+			assertEquals("each move must advance exactly one tile", 1, step);
+			previous = tile;
+		}
+	}
+
+	private static final class FakeCollisionMap implements CollisionMap
+	{
+		private final Set<Long> blocked = new HashSet<>();
+
+		private void block(int x, int y)
+		{
+			blocked.add(key(x, y));
+		}
+
+		private boolean isBlocked(int x, int y)
+		{
+			return blocked.contains(key(x, y));
+		}
+
+		@Override
+		public int flagsAt(WorldPoint tile)
+		{
+			int x = tile.getX();
+			int y = tile.getY();
+			if (x < MIN_X || x > MAX_X || y < MIN_Y || y > MAX_Y)
+			{
+				return OUT_OF_BOUNDS;
+			}
+			return isBlocked(x, y) ? CollisionDataFlag.BLOCK_MOVEMENT_FULL : 0;
+		}
+
+		private static long key(int x, int y)
+		{
+			return ((long) x << 20) | y;
+		}
+	}
+}

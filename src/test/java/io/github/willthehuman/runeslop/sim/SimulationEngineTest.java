@@ -7,6 +7,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 public class SimulationEngineTest
@@ -59,13 +60,104 @@ public class SimulationEngineTest
 		assertEquals(180, SimulationEngine.sanitizeChat(longMessage).length());
 	}
 
+	@Test
+	public void runsThreeLineConversationWithPacedAlternatingReplies()
+	{
+		RecordingListener listener = new RecordingListener();
+		listener.ambientStatus = SocialRequestStatus.STARTED;
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20,
+			() -> 20, () -> 0, () -> 3, 21L);
+		engine.load(CuratedCast.create(), 2);
+
+		engine.requestAmbientConversation();
+		assertEquals(1, listener.ambient.size());
+		ConversationTurnRequest opener = listener.ambient.get(0);
+		opener.getSpeaker().enqueueConversationFirst(SimAction.conversationSpeak("nice weather",
+			opener.getRecipient().getProfile().getName(), opener.getConversationId()), 8);
+		engine.tick();
+		assertEquals("reply must not be requested in the opener tick", 1, listener.ambient.size());
+
+		engine.tick();
+		engine.tick();
+		assertEquals("reply must wait at least four ticks", 1, listener.ambient.size());
+		for (int i = 0; i < 3 && listener.ambient.size() < 2; i++)
+		{
+			engine.tick();
+		}
+		assertEquals(2, listener.ambient.size());
+		ConversationTurnRequest reply = listener.ambient.get(1);
+		assertEquals(opener.getRecipient(), reply.getSpeaker());
+		assertEquals(1, reply.getTranscript().size());
+		reply.getSpeaker().enqueueConversationFirst(SimAction.conversationSpeak("could be worse",
+			reply.getRecipient().getProfile().getName(), reply.getConversationId()), 8);
+		engine.tick();
+		for (int i = 0; i < 6 && listener.ambient.size() < 3; i++)
+		{
+			engine.tick();
+		}
+		assertEquals(3, listener.ambient.size());
+		ConversationTurnRequest finalTurn = listener.ambient.get(2);
+		assertNotEquals(reply.getSpeaker(), finalTurn.getSpeaker());
+		assertEquals(2, finalTurn.getTranscript().size());
+		finalTurn.getSpeaker().enqueueConversationFirst(SimAction.conversationSpeak("true that",
+			finalTurn.getRecipient().getProfile().getName(), finalTurn.getConversationId()), 8);
+		engine.tick();
+
+		assertFalse(engine.isConversationActive(finalTurn.getConversationId()));
+	}
+
+	@Test
+	public void unavailableModelProducesOnlyFallbackOpener()
+	{
+		RecordingListener listener = new RecordingListener();
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20,
+			() -> 20, () -> 0, () -> 3, 25L);
+		engine.load(CuratedCast.create(), 2);
+
+		engine.requestAmbientConversation();
+		ConversationTurnRequest request = listener.ambient.get(0);
+		assertFalse(engine.isConversationActive(request.getConversationId()));
+		engine.tick();
+		assertEquals(1, listener.speech.size());
+		for (int i = 0; i < 8; i++)
+		{
+			engine.tick();
+		}
+		assertEquals(1, listener.speech.size());
+	}
+
+	@Test
+	public void busyAmbientRequestRetriesOneSessionThenTimesOut()
+	{
+		RecordingListener listener = new RecordingListener();
+		listener.ambientStatus = SocialRequestStatus.BUSY;
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20,
+			() -> 20, () -> 0, () -> 3, 31L);
+		engine.load(CuratedCast.create(), 2);
+		engine.requestAmbientConversation();
+		long id = listener.ambient.get(0).getConversationId();
+
+		for (int i = 0; i < 10; i++)
+		{
+			engine.tick();
+		}
+
+		assertFalse(engine.isConversationActive(id));
+		assertTrue(listener.ambient.size() > 1);
+		assertTrue(listener.ambient.stream().allMatch(request -> request.getConversationId() == id));
+	}
+
 	private static final class RecordingListener implements SimulationListener
 	{
 		private final List<SimAgent> social = new ArrayList<>();
+		private final List<ConversationTurnRequest> ambient = new ArrayList<>();
+		private final List<String> speech = new ArrayList<>();
+		private SocialRequestStatus ambientStatus = SocialRequestStatus.UNAVAILABLE;
 
 		@Override
 		public void onSpeech(SimAgent agent, String message)
 		{
+			speech.add(message);
 		}
 
 		@Override
@@ -80,8 +172,10 @@ public class SimulationEngineTest
 		}
 
 		@Override
-		public void onAmbientSocialNeeded(SimAgent speaker, SimAgent listener)
+		public SocialRequestStatus onAmbientTurnNeeded(ConversationTurnRequest request)
 		{
+			ambient.add(request);
+			return ambientStatus;
 		}
 	}
 }

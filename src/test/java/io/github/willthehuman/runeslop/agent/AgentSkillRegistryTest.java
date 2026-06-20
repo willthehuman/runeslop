@@ -2,13 +2,17 @@ package io.github.willthehuman.runeslop.agent;
 
 import com.google.gson.JsonObject;
 import io.github.willthehuman.runeslop.sim.CuratedCast;
+import io.github.willthehuman.runeslop.sim.ConversationTurnRequest;
+import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
 import io.github.willthehuman.runeslop.sim.SimulationEngine;
 import io.github.willthehuman.runeslop.sim.SimulationListener;
+import io.github.willthehuman.runeslop.sim.SocialRequestStatus;
 import org.junit.Before;
 import org.junit.Test;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class AgentSkillRegistryTest
@@ -56,11 +60,27 @@ public class AgentSkillRegistryTest
 		assertTrue(agent.getRecord().getMemory().getFacts().size() <= 4);
 	}
 
+	@Test
+	public void conversationContextForcesTargetAndMetadata()
+	{
+		SkillContext context = new SkillContext(engine, 12, "OtherAgent", 42);
+		JsonObject speech = new JsonObject();
+		speech.addProperty("message", "heard you");
+		speech.addProperty("target", "player");
+		assertTrue(registry.apply("speak", agent, speech, context).isAccepted());
+
+		agent.tick();
+		SimAction started = agent.consumeStartedAction();
+		assertEquals("OtherAgent", started.getTarget());
+		assertEquals(42, started.getConversationId());
+		assertFalse(agent.snapshotSchedule().stream().anyMatch(SimAction::isConversationAction));
+	}
+
 	private static final class NoopListener implements SimulationListener
 	{
 		@Override public void onSpeech(SimAgent agent, String message) { }
 		@Override public void onRoutineNeeded(SimAgent agent) { }
 		@Override public void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage) { }
-		@Override public void onAmbientSocialNeeded(SimAgent speaker, SimAgent listener) { }
+		@Override public SocialRequestStatus onAmbientTurnNeeded(ConversationTurnRequest request) { return SocialRequestStatus.UNAVAILABLE; }
 	}
 }

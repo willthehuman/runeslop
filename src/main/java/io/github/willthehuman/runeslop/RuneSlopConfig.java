@@ -72,6 +72,18 @@ public interface RuneSlopConfig extends Config
 		return 12;
 	}
 
+	@ConfigItem(keyName = "collisionAwarePathing", name = "Collision-aware pathing", description = "Route puppets around real walls and water using live collision data", section = populationSection, position = 8)
+	default boolean collisionAwarePathing()
+	{
+		return true;
+	}
+
+	@ConfigItem(keyName = "liveWorldContext", name = "Live world context", description = "Let local (Ollama) puppets react to live data such as nearby real players; never sent to OpenRouter", section = populationSection, position = 9)
+	default boolean liveWorldContext()
+	{
+		return true;
+	}
+
 	@Range(min = 0, max = 200)
 	@Units(Units.PERCENT)
 	@ConfigItem(keyName = "responseChance", name = "Response chance", description = "Multiplier applied to personality response chances", section = populationSection, position = 7)
@@ -102,6 +114,13 @@ public interface RuneSlopConfig extends Config
 	default String socialModel()
 	{
 		return "qwen3:4b";
+	}
+
+	@Range(min = 1, max = 4)
+	@ConfigItem(keyName = "ambientConversationLines", name = "Conversation lines", description = "Total lines in an ambient agent conversation, including the opener; 1 disables replies", section = socialSection, position = 2)
+	default int ambientConversationLines()
+	{
+		return 3;
 	}
 
 	@ConfigItem(keyName = "ollamaEndpoint", name = "Ollama endpoint", description = "Loopback Ollama base URL", section = routineSection, position = 2)

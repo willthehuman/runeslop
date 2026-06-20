@@ -8,10 +8,16 @@ import io.github.willthehuman.runeslop.persistence.CastRepository;
 import io.github.willthehuman.runeslop.render.PuppetManager;
 import io.github.willthehuman.runeslop.render.RuneSlopOverlay;
 import io.github.willthehuman.runeslop.sim.CastState;
+import io.github.willthehuman.runeslop.sim.ConversationTurnRequest;
 import io.github.willthehuman.runeslop.sim.DraynorLocation;
+import io.github.willthehuman.runeslop.sim.GridPathfinder;
 import io.github.willthehuman.runeslop.sim.SimAgent;
 import io.github.willthehuman.runeslop.sim.SimulationEngine;
 import io.github.willthehuman.runeslop.sim.SimulationListener;
+import io.github.willthehuman.runeslop.sim.SocialRequestStatus;
+import io.github.willthehuman.runeslop.sim.WorldSnapshot;
+import io.github.willthehuman.runeslop.world.ClientCollisionMap;
+import io.github.willthehuman.runeslop.world.SceneResourceTracker;
 import java.util.Collections;
 import java.util.List;
 import javax.inject.Inject;
@@ -24,6 +30,11 @@ import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
+import net.runelite.api.events.GameObjectDespawned;
+import net.runelite.api.events.GameObjectSpawned;
+import net.runelite.api.events.NpcChanged;
+import net.runelite.api.events.NpcDespawned;
+import net.runelite.api.events.NpcSpawned;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -68,6 +79,8 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 
 	private SimulationEngine engine;
 	private AgentModelRouter modelRouter;
+	private GridPathfinder resourcePathfinder;
+	private SceneResourceTracker resourceTracker;
 	private boolean loaded;
 	private boolean populationVisible;
 
@@ -78,7 +91,13 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		loaded = false;
 		populationVisible = false;
 		engine = new SimulationEngine(this, config::actionQueueLimit, config::planningHorizon,
-			config::memoryFactLimit, 0x52554E45534C4F50L);
+			config::memoryFactLimit, config::socialRadius, config::socialCooldown,
+			config::ambientConversationLines, 0x52554E45534C4F50L);
+		ClientCollisionMap collisionMap = new ClientCollisionMap(client);
+		resourcePathfinder = new GridPathfinder(collisionMap);
+		resourceTracker = new SceneResourceTracker(client, collisionMap, resourcePathfinder);
+		engine.setResourceLocator(resourceTracker);
+		applyPathfinder();
 		modelRouter = new AgentModelRouter(config, clientThread, llmHttpClient,
 			new AgentSkillRegistry(), engine, this::persistState);
 		overlayManager.add(overlay);
@@ -96,10 +115,20 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		{
 			modelRouter.stop();
 		}
+		if (engine != null)
+		{
+			engine.cancelConversation();
+		}
+		if (resourceTracker != null)
+		{
+			resourceTracker.clear();
+		}
 		puppetManager.deactivate();
 		overlayManager.remove(overlay);
 		castRepository.shutdown();
 		modelRouter = null;
+		resourceTracker = null;
+		resourcePathfinder = null;
 		engine = null;
 	}
 
@@ -122,6 +151,7 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		{
 			return;
 		}
+		engine.setWorldSnapshot(config.liveWorldContext() ? captureWorldSnapshot() : WorldSnapshot.empty());
 		engine.tick();
 		puppetManager.onGameTick(engine.getAgents());
 	}
@@ -159,9 +189,65 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		if (resourceTracker != null)
+		{
+			if (event.getGameState() == GameState.LOADING)
+			{
+				resourceTracker.clear();
+			}
+			else if (event.getGameState() == GameState.LOGGED_IN)
+			{
+				resourceTracker.seed();
+			}
+		}
 		if (event.getGameState() != GameState.LOGGED_IN && populationVisible)
 		{
 			hidePopulation();
+		}
+	}
+
+	@Subscribe
+	public void onGameObjectSpawned(GameObjectSpawned event)
+	{
+		if (resourceTracker != null)
+		{
+			resourceTracker.addObject(event.getGameObject());
+		}
+	}
+
+	@Subscribe
+	public void onGameObjectDespawned(GameObjectDespawned event)
+	{
+		if (resourceTracker != null)
+		{
+			resourceTracker.removeObject(event.getGameObject());
+		}
+	}
+
+	@Subscribe
+	public void onNpcSpawned(NpcSpawned event)
+	{
+		if (resourceTracker != null)
+		{
+			resourceTracker.addNpc(event.getNpc());
+		}
+	}
+
+	@Subscribe
+	public void onNpcDespawned(NpcDespawned event)
+	{
+		if (resourceTracker != null)
+		{
+			resourceTracker.removeNpc(event.getNpc());
+		}
+	}
+
+	@Subscribe
+	public void onNpcChanged(NpcChanged event)
+	{
+		if (resourceTracker != null)
+		{
+			resourceTracker.changeNpc(event.getNpc());
 		}
 	}
 
@@ -181,7 +267,42 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 			}
 			engine.load(engine.getCastState(), config.population());
 		}
+		else if ("collisionAwarePathing".equals(event.getKey()))
+		{
+			applyPathfinder();
+		}
 		refreshPopulationVisibility();
+	}
+
+	private void applyPathfinder()
+	{
+		if (engine != null)
+		{
+			engine.setPathfinder(config.collisionAwarePathing() ? resourcePathfinder : null);
+		}
+	}
+
+	private WorldSnapshot captureWorldSnapshot()
+	{
+		Player local = client.getLocalPlayer();
+		List<Player> players = client.getPlayers();
+		if (players == null)
+		{
+			return WorldSnapshot.empty();
+		}
+		int nearby = 0;
+		for (Player player : players)
+		{
+			if (player == null || player == local)
+			{
+				continue;
+			}
+			if (DraynorLocation.isInZone(player.getWorldLocation()))
+			{
+				nearby++;
+			}
+		}
+		return new WorldSnapshot(nearby);
 	}
 
 	private void refreshPopulationVisibility()
@@ -191,6 +312,10 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 			&& local != null && DraynorLocation.isInZone(local.getWorldLocation());
 		if (shouldShow && !populationVisible)
 		{
+			if (resourceTracker != null)
+			{
+				resourceTracker.seed();
+			}
 			populationVisible = true;
 			modelRouter.start();
 			puppetManager.activate(engine.getAgents());
@@ -207,6 +332,10 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		if (modelRouter != null)
 		{
 			modelRouter.stop();
+		}
+		if (engine != null)
+		{
+			engine.cancelConversation();
 		}
 		puppetManager.deactivate();
 	}
@@ -245,12 +374,13 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 	}
 
 	@Override
-	public void onAmbientSocialNeeded(SimAgent speaker, SimAgent listener)
+	public SocialRequestStatus onAmbientTurnNeeded(ConversationTurnRequest request)
 	{
 		if (populationVisible && modelRouter != null)
 		{
-			modelRouter.requestAmbient(speaker, listener);
+			return modelRouter.requestAmbientTurn(request);
 		}
+		return SocialRequestStatus.UNAVAILABLE;
 	}
 
 	private void persistState()

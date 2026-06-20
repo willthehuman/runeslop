@@ -208,7 +208,7 @@ public class LlmHttpClient
 			throw new IllegalArgumentException("Missing message");
 		}
 
-		String content = string(message, "content");
+		String content = stripThinking(string(message, "content"));
 		List<LlmToolCall> toolCalls = new ArrayList<>();
 		JsonArray calls = message.getAsJsonArray("tool_calls");
 		if (calls != null)
@@ -244,6 +244,27 @@ public class LlmHttpClient
 			return parsed.isJsonObject() ? parsed.getAsJsonObject() : new JsonObject();
 		}
 		return new JsonObject();
+	}
+
+	/**
+	 * Removes chain-of-thought reasoning that thinking-capable models (notably via Ollama)
+	 * sometimes emit inline despite the {@code think:false} request flag, so only the final
+	 * answer reaches the cast. Handles both well-formed {@code <think>...</think>} blocks and a
+	 * truncated block that left only a closing tag.
+	 */
+	static String stripThinking(String content)
+	{
+		if (content == null || content.isEmpty())
+		{
+			return content == null ? "" : content;
+		}
+		String cleaned = content.replaceAll("(?is)<think>.*?</think>", "");
+		int close = cleaned.lastIndexOf("</think>");
+		if (close >= 0)
+		{
+			cleaned = cleaned.substring(close + "</think>".length());
+		}
+		return cleaned.trim();
 	}
 
 	private static String string(JsonObject object, String name)

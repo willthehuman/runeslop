@@ -8,5 +8,5 @@ public interface SimulationListener
 
 	void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage);
 
-	void onAmbientSocialNeeded(SimAgent speaker, SimAgent listener);
+	SocialRequestStatus onAmbientTurnNeeded(ConversationTurnRequest request);
 }

@@ -208,8 +208,22 @@ public class AgentSkillRegistry
 			{
 				return SkillResult.rejected("Message is empty");
 			}
-			String target = cleanText(string(arguments, "target"), 24);
-			agent.enqueueFirst(SimAction.speak(message, target), context.getQueueLimit());
+			if (!context.markSpeechQueued())
+			{
+				return SkillResult.rejected("Only one speech line is allowed per response");
+			}
+			String target = context.speechTarget(cleanText(string(arguments, "target"), 24));
+			SimAction speech = context.getConversationId() > 0
+				? SimAction.conversationSpeak(message, target, context.getConversationId())
+				: SimAction.speak(message, target);
+			if (speech.isConversationAction())
+			{
+				agent.enqueueConversationFirst(speech, context.getQueueLimit());
+			}
+			else
+			{
+				agent.enqueueFirst(speech, context.getQueueLimit());
+			}
 			return SkillResult.accepted("Queued speech");
 		}
 	}

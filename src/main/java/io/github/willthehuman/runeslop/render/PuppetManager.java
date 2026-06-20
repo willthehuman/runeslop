@@ -2,6 +2,7 @@ package io.github.willthehuman.runeslop.render;
 
 import io.github.willthehuman.runeslop.sim.ActivityType;
 import io.github.willthehuman.runeslop.sim.AppearancePreset;
+import io.github.willthehuman.runeslop.sim.DraynorLocation;
 import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
 import java.util.EnumMap;
@@ -20,6 +21,7 @@ import net.runelite.api.RuneLiteObject;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.AnimationID;
+import net.runelite.api.gameval.NpcID;
 
 @Slf4j
 public class PuppetManager
@@ -84,6 +86,16 @@ public class PuppetManager
 				puppet.target = next;
 				puppet.moveStartCycle = client.getGameCycle();
 				puppet.object.setOrientation(orientation(puppet.source, puppet.target));
+			}
+			else
+			{
+				// Standing still: face the resource/booth for the current activity so puppets
+				// aren't chopping or fishing while looking the wrong way.
+				WorldPoint facing = facingFor(agent);
+				if (facing != null && !facing.equals(next))
+				{
+					puppet.object.setOrientation(orientation(next, facing));
+				}
 			}
 			setAnimation(puppet, agent.getCurrentAction());
 		}
@@ -157,18 +169,54 @@ public class PuppetManager
 
 	private Model model(AppearancePreset preset)
 	{
+		if (preset == null)
+		{
+			// Defensive: a stale-save agent can have a null appearance; never NPE or cache a null key.
+			return buildNpcModel(NpcID.MAN);
+		}
 		Model cached = models.get(preset);
 		if (cached != null)
 		{
 			return cached;
 		}
+		Model built = buildNpcModel(preset.getNpcId());
+		if (built == null)
+		{
+			// Guarantee a visible puppet: some armoured NPCs expose no direct models, so fall
+			// back to a plain villager. Never fall back to a live actor's model (that aliases
+			// shared render buffers and makes puppets flicker into other entities).
+			built = buildNpcModel(NpcID.MAN);
+		}
+		if (built != null)
+		{
+			models.put(preset, built);
+		}
+		return built;
+	}
+
+	private Model buildNpcModel(int npcId)
+	{
 		try
 		{
-			NPCComposition composition = client.getNpcDefinition(preset.getNpcId());
+			NPCComposition composition = client.getNpcDefinition(npcId);
+			if (composition == null)
+			{
+				return null;
+			}
 			int[] ids = composition.getModels();
+			if ((ids == null || ids.length == 0) && composition.getConfigs() != null)
+			{
+				// Impostor/transform NPCs carry their real models on a child composition.
+				NPCComposition transformed = composition.transform();
+				if (transformed != null)
+				{
+					composition = transformed;
+					ids = composition.getModels();
+				}
+			}
 			if (ids == null || ids.length == 0)
 			{
-				return fallbackModel();
+				return null;
 			}
 			ModelData[] pieces = new ModelData[ids.length];
 			for (int i = 0; i < ids.length; i++)
@@ -179,31 +227,27 @@ public class PuppetManager
 					return null;
 				}
 			}
-			ModelData data = pieces.length == 1 ? pieces[0].shallowCopy() : client.mergeModels(pieces);
+			ModelData merged = pieces.length == 1 ? pieces[0] : client.mergeModels(pieces);
+			// Detach the geometry/colours from the shared scene buffers so each puppet owns its
+			// mesh; without this the lit model aliases the client's temporary render buffers and
+			// the puppet flickers into nearby players/NPCs as the scene re-renders.
+			ModelData data = merged.cloneVertices().cloneColors();
 			short[] find = composition.getColorToReplace();
 			short[] replace = composition.getColorToReplaceWith();
 			if (find != null && replace != null)
 			{
-				data = data.cloneColors();
 				for (int i = 0; i < Math.min(find.length, replace.length); i++)
 				{
 					data.recolor(find[i], replace[i]);
 				}
 			}
-			Model model = data.light();
-			models.put(preset, model);
-			return model;
+			return data.light();
 		}
 		catch (RuntimeException ex)
 		{
-			log.debug("Unable to construct puppet model for {}", preset, ex);
-			return fallbackModel();
+			log.debug("Unable to construct puppet model for npc {}", npcId, ex);
+			return null;
 		}
-	}
-
-	private Model fallbackModel()
-	{
-		return client.getLocalPlayer() == null ? null : client.getLocalPlayer().getModel();
 	}
 
 	private void setAnimation(Puppet puppet, SimAction action)
@@ -259,6 +303,23 @@ public class PuppetManager
 		return AnimationID.HUMAN_READY;
 	}
 
+	private static WorldPoint facingFor(SimAgent agent)
+	{
+		SimAction action = agent.getCurrentAction();
+		if (action == null)
+		{
+			return null;
+		}
+		ActivityType type = action.getType();
+		if (type != ActivityType.WOODCUT && type != ActivityType.FISH && type != ActivityType.BANK_STAND)
+		{
+			return null;
+		}
+		DraynorLocation location = agent.getLocation();
+		WorldPoint dynamic = agent.getActivityFacing();
+		return dynamic != null ? dynamic : location == null ? null : location.getFacing();
+	}
+
 	private static int orientation(WorldPoint from, WorldPoint to)
 	{
 		int dx = to.getX() - from.getX();
@@ -267,7 +328,7 @@ public class PuppetManager
 		{
 			return 0;
 		}
-		return ((int) Math.round(Math.atan2(dx, dy) * 1024.0 / Math.PI)) & 2047;
+		return ((int) Math.round(Math.atan2(-dx, -dy) * 1024.0 / Math.PI)) & 2047;
 	}
 
 	private static final class Puppet

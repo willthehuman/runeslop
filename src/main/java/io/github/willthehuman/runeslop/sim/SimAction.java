@@ -9,38 +9,50 @@ public class SimAction
 	private int durationTicks;
 	private String text;
 	private String target;
+	private long conversationId;
 
 	public SimAction()
 	{
 	}
 
-	private SimAction(ActivityType type, DraynorLocation destination, int durationTicks, String text, String target)
+	private SimAction(ActivityType type, DraynorLocation destination, int durationTicks, String text, String target,
+		long conversationId)
 	{
 		this.type = Objects.requireNonNull(type);
 		this.destination = destination;
 		this.durationTicks = durationTicks;
 		this.text = text;
 		this.target = target;
+		this.conversationId = conversationId;
 	}
 
 	public static SimAction navigate(DraynorLocation destination)
 	{
-		return new SimAction(ActivityType.NAVIGATE, Objects.requireNonNull(destination), 0, null, null);
+		return new SimAction(ActivityType.NAVIGATE, Objects.requireNonNull(destination), 0, null, null, 0);
 	}
 
 	public static SimAction activity(ActivityType type, DraynorLocation location, int durationTicks)
 	{
-		return new SimAction(type, location, durationTicks, null, null);
+		return new SimAction(type, location, durationTicks, null, null, 0);
 	}
 
 	public static SimAction speak(String text, String target)
 	{
-		return new SimAction(ActivityType.SPEAK, null, 1, text, target);
+		return new SimAction(ActivityType.SPEAK, null, 1, text, target, 0);
+	}
+
+	public static SimAction conversationSpeak(String text, String target, long conversationId)
+	{
+		if (conversationId <= 0)
+		{
+			throw new IllegalArgumentException("conversationId must be positive");
+		}
+		return new SimAction(ActivityType.SPEAK, null, 1, text, target, conversationId);
 	}
 
 	public static SimAction emote(String emote)
 	{
-		return new SimAction(ActivityType.EMOTE, null, 4, emote, null);
+		return new SimAction(ActivityType.EMOTE, null, 4, emote, null, 0);
 	}
 
 	public ActivityType getType()
@@ -66,6 +78,16 @@ public class SimAction
 	public String getTarget()
 	{
 		return target;
+	}
+
+	public long getConversationId()
+	{
+		return conversationId;
+	}
+
+	public boolean isConversationAction()
+	{
+		return conversationId > 0;
 	}
 
 	public boolean isInterruptible()

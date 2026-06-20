@@ -31,6 +31,20 @@ public class CastState
 
 	public boolean isValid()
 	{
-		return schemaVersion == CURRENT_SCHEMA && agents != null && !agents.isEmpty();
+		if (schemaVersion != CURRENT_SCHEMA || agents == null || agents.isEmpty())
+		{
+			return false;
+		}
+		for (AgentRecord agent : agents)
+		{
+			// Reject stale saves whose fields no longer deserialize (e.g. an AppearancePreset
+			// that was removed becomes null via Gson); the loader then regenerates the cast.
+			if (agent == null || agent.getHome() == null || agent.getProfile() == null
+				|| agent.getProfile().getId() == null || agent.getProfile().getAppearance() == null)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 }

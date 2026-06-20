@@ -2,6 +2,12 @@ package io.github.willthehuman.runeslop.sim;
 
 import net.runelite.api.gameval.NpcID;
 
+/**
+ * Puppet appearance, expressed as a human NPC whose composition exposes direct models that the
+ * render layer builds synchronously. These villager NPCs are known to render reliably; armoured
+ * NPCs (paladin/knight/etc.) are mostly transform NPCs with no direct models, so they are not
+ * used here. See the puppet-gear notes for why true player gear isn't reachable via the public API.
+ */
 public enum AppearancePreset
 {
 	MAN(NpcID.MAN),
