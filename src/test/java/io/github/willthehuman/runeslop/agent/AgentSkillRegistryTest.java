@@ -87,6 +87,36 @@ public class AgentSkillRegistryTest
 	}
 
 	@Test
+	public void acceptsExpandedEmotesAndRejectsInvalidOnes()
+	{
+		SkillContext context = new SkillContext(engine, 12);
+		for (String emote : new String[]{"DANCE", "BOW", "CLAP", "SHRUG", "CRY"})
+		{
+			JsonObject arguments = new JsonObject();
+			arguments.addProperty("emote", emote);
+			assertTrue("expected " + emote + " to be accepted",
+				registry.apply("emote", agent, arguments, context).isAccepted());
+		}
+
+		JsonObject invalid = new JsonObject();
+		invalid.addProperty("emote", "BREAKDANCE");
+		assertFalse(registry.apply("emote", agent, invalid, context).isAccepted());
+	}
+
+	@Test
+	public void socialEmoteIsQueuedPromptlyAsEmoteAction()
+	{
+		SkillContext context = new SkillContext(engine, 12, null, 0, true);
+		JsonObject arguments = new JsonObject();
+		arguments.addProperty("emote", "WAVE");
+		assertTrue(registry.apply("emote", agent, arguments, context).isAccepted());
+
+		SimAction first = agent.snapshotSchedule().get(0);
+		assertEquals(ActivityType.EMOTE, first.getType());
+		assertEquals("WAVE", first.getText());
+	}
+
+	@Test
 	public void conversationContextForcesTargetAndMetadata()
 	{
 		SkillContext context = new SkillContext(engine, 12, "OtherAgent", 42);

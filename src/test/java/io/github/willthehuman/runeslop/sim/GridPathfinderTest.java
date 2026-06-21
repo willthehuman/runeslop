@@ -113,6 +113,58 @@ public class GridPathfinderTest
 		assertFalse(finder.canStep(escape, stuck));
 	}
 
+	@Test
+	public void nearestStandableReturnsOriginWhenAlreadyStandable()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		GridPathfinder finder = new GridPathfinder(map);
+		WorldPoint origin = new WorldPoint(3090, 3230, 0);
+
+		assertEquals(origin, finder.nearestStandable(origin));
+	}
+
+	@Test
+	public void nearestStandableSnapsOffABlockedTile()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		map.block(3090, 3230); // a "water" tile a puppet was placed on
+		GridPathfinder finder = new GridPathfinder(map);
+		WorldPoint origin = new WorldPoint(3090, 3230, 0);
+
+		WorldPoint snapped = finder.nearestStandable(origin);
+
+		assertFalse("must not return the blocked origin", origin.equals(snapped));
+		assertFalse("snapped tile must be standable", map.isBlocked(snapped.getX(), snapped.getY()));
+		assertEquals("snapped tile should be the closest standable neighbour", 1, snapped.distanceTo2D(origin));
+	}
+
+	@Test
+	public void nearestStandableReturnsNullWhenSurroundedByBlockedTiles()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		// Block the origin and everything within the snap radius (MAX_SNAP = 5).
+		for (int dx = -5; dx <= 5; dx++)
+		{
+			for (int dy = -5; dy <= 5; dy++)
+			{
+				map.block(3090 + dx, 3230 + dy);
+			}
+		}
+		GridPathfinder finder = new GridPathfinder(map);
+
+		assertEquals(null, finder.nearestStandable(new WorldPoint(3090, 3230, 0)));
+	}
+
+	@Test
+	public void nearestStandableReturnsNullOutOfBounds()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		GridPathfinder finder = new GridPathfinder(map);
+
+		assertEquals(null, finder.nearestStandable(new WorldPoint(MIN_X - 5, MIN_Y - 5, 0)));
+		assertEquals(null, finder.nearestStandable(null));
+	}
+
 	private static void assertContiguousFrom(WorldPoint from, List<WorldPoint> path)
 	{
 		WorldPoint previous = from;

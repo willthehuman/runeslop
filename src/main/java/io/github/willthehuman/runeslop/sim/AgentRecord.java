@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import net.runelite.api.coords.WorldPoint;
 
 public class AgentRecord
 {
@@ -11,6 +12,7 @@ public class AgentRecord
 	private AgentMemory memory = new AgentMemory();
 	private DraynorLocation home;
 	private DraynorLocation lastLocation;
+	private WorldPoint lastPosition;
 	private List<SimAction> queuedActions = new ArrayList<>();
 	private Map<String, Integer> relationships = new LinkedHashMap<>();
 
@@ -52,6 +54,16 @@ public class AgentRecord
 	public void setLastLocation(DraynorLocation lastLocation)
 	{
 		this.lastLocation = lastLocation;
+	}
+
+	public WorldPoint getLastPosition()
+	{
+		return lastPosition;
+	}
+
+	public void setLastPosition(WorldPoint lastPosition)
+	{
+		this.lastPosition = lastPosition;
 	}
 
 	public List<SimAction> getQueuedActions()

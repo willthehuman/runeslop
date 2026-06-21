@@ -431,6 +431,11 @@ public class PuppetManager
 			if ("CHEER".equals(emote)) return AnimationID.EMOTE_CHEER;
 			if ("YES".equals(emote)) return AnimationID.EMOTE_YES;
 			if ("NO".equals(emote)) return AnimationID.EMOTE_NO;
+			if ("CLAP".equals(emote)) return AnimationID.EMOTE_CLAP;
+			if ("DANCE".equals(emote)) return AnimationID.EMOTE_DANCE;
+			if ("BOW".equals(emote)) return AnimationID.EMOTE_BOW;
+			if ("SHRUG".equals(emote)) return AnimationID.EMOTE_SHRUG;
+			if ("CRY".equals(emote)) return AnimationID.EMOTE_CRY;
 		}
 		return AnimationID.HUMAN_READY;
 	}

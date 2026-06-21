@@ -35,12 +35,13 @@ public class SimAgent
 	private WorldPoint lastFollowTarget;
 	private int followFailures;
 	private int placementIndex;
+	private boolean spawnReconciled;
 
 	public SimAgent(AgentRecord record)
 	{
 		this.record = record;
 		this.location = record.getLastLocation() == null ? record.getHome() : record.getLastLocation();
-		this.position = location.getPoint();
+		this.position = record.getLastPosition() == null ? location.getPoint() : record.getLastPosition();
 		this.previousPosition = position;
 		if (record.getQueuedActions() != null)
 		{
@@ -163,6 +164,7 @@ public class SimAgent
 
 	public boolean tick(WorldPoint playerPosition)
 	{
+		reconcileSpawn();
 		previousPosition = position;
 		if (overheadTicks > 0 && --overheadTicks == 0)
 		{
@@ -319,6 +321,32 @@ public class SimAgent
 		navigationExact = exact;
 		remainingTicks = Math.max(1, movement.size());
 		return true;
+	}
+
+	/**
+	 * Validates the spawn/restore tile once the pathfinder is available. A puppet's initial
+	 * position comes from a persisted tile or a logical {@link DraynorLocation}'s authored point
+	 * (e.g. a fishing label that sits on the water), neither of which is collision-checked. If the
+	 * tile is not standable, snap to the nearest standable tile so the puppet is never rendered or
+	 * animated on water/blocked terrain.
+	 */
+	private void reconcileSpawn()
+	{
+		if (spawnReconciled || pathfinder == null)
+		{
+			return;
+		}
+		spawnReconciled = true;
+		if (standable(position))
+		{
+			return;
+		}
+		WorldPoint snapped = pathfinder.nearestStandable(position);
+		if (snapped != null)
+		{
+			position = snapped;
+			previousPosition = snapped;
+		}
 	}
 
 	private boolean standable(WorldPoint tile)

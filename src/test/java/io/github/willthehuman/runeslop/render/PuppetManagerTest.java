@@ -148,6 +148,12 @@ public class PuppetManagerTest
 		}
 
 		@Override
+		public WorldPoint nearestStandable(WorldPoint origin)
+		{
+			return origin;
+		}
+
+		@Override
 		public List<WorldPoint> path(WorldPoint from, WorldPoint to)
 		{
 			List<WorldPoint> result = new java.util.ArrayList<>();

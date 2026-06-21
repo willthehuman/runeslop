@@ -23,6 +23,14 @@ public interface Pathfinder
 	PathResult findPathNear(WorldPoint from, WorldPoint to);
 
 	/**
+	 * Returns the nearest standable tile to {@code origin}: {@code origin} itself when it is
+	 * already standable, the closest standable tile within the snap radius otherwise, or
+	 * {@code null} if none exists (or {@code origin} is null / out of bounds). Used to keep
+	 * puppets off blocked tiles (e.g. water) when they are placed without going through a path.
+	 */
+	WorldPoint nearestStandable(WorldPoint origin);
+
+	/**
 	 * Checks one adjacent movement step against the current collision state.
 	 */
 	default boolean canStep(WorldPoint from, WorldPoint to)

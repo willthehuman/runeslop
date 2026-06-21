@@ -73,6 +73,16 @@ public class GridPathfinder implements Pathfinder
 	}
 
 	@Override
+	public WorldPoint nearestStandable(WorldPoint origin)
+	{
+		if (origin == null || collision.flagsAt(origin) == CollisionMap.OUT_OF_BOUNDS)
+		{
+			return null;
+		}
+		return snapToWalkable(origin, origin.getPlane());
+	}
+
+	@Override
 	public boolean canStep(WorldPoint from, WorldPoint to)
 	{
 		if (from == null || to == null || from.getPlane() != to.getPlane())

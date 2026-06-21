@@ -258,11 +258,15 @@ public class AgentSkillRegistry
 
 	private static final class EmoteSkill extends BaseSkill
 	{
-		private static final List<String> EMOTES = list("WAVE", "LAUGH", "THINK", "CHEER", "YES", "NO");
+		private static final List<String> EMOTES =
+			list("WAVE", "LAUGH", "THINK", "CHEER", "YES", "NO", "CLAP", "DANCE", "BOW", "SHRUG", "CRY");
 
 		private EmoteSkill()
 		{
-			super("emote", "Perform one safe cosmetic emote.", enumParameters("emote", EMOTES));
+			super("emote", "Play one cosmetic emote to react in character: WAVE to greet or say bye, "
+				+ "LAUGH at a joke, CHEER or CLAP for good news or a level-up, DANCE to celebrate or mess around, "
+				+ "YES or NO to agree or disagree, THINK or SHRUG when unsure, BOW to be polite, CRY to commiserate. "
+				+ "Only emote when it genuinely fits the moment.", enumParameters("emote", EMOTES));
 		}
 
 		@Override
@@ -273,7 +277,15 @@ public class AgentSkillRegistry
 			{
 				return SkillResult.rejected("Invalid emote");
 			}
-			agent.enqueue(SimAction.emote(emote), context.getQueueLimit());
+			SimAction action = SimAction.emote(emote);
+			if (context.isDirectSocial() || context.getConversationId() > 0)
+			{
+				agent.enqueueFirst(action, context.getQueueLimit());
+			}
+			else
+			{
+				agent.enqueue(action, context.getQueueLimit());
+			}
 			return SkillResult.accepted("Queued emote " + emote);
 		}
 	}

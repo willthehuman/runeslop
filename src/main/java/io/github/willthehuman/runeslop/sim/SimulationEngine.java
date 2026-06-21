@@ -114,6 +114,7 @@ public class SimulationEngine
 		for (SimAgent agent : agents)
 		{
 			agent.getRecord().setLastLocation(agent.getLocation());
+			agent.getRecord().setLastPosition(agent.getPosition());
 			agent.getRecord().setQueuedActions(agent.snapshotSchedule());
 		}
 		return castState;

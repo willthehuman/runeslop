@@ -35,6 +35,24 @@ public class SimAgentResourceTest
 	}
 
 	@Test
+	public void snapsSpawnOffABlockedTileBeforeActing()
+	{
+		// A fishing home's authored point sits on the water; the puppet must never spawn there.
+		AgentProfile profile = new AgentProfile(UUID.randomUUID(), "Fisher", "patient", "fish",
+			AppearancePreset.MAN, .5, .5, .5, .5);
+		SimAgent agent = new SimAgent(new AgentRecord(profile, DraynorLocation.FISHING_NORTH));
+		WorldPoint water = DraynorLocation.FISHING_NORTH.getPoint();
+		WorldPoint shore = new WorldPoint(water.getX(), water.getY() + 1, 0);
+		agent.setPathfinder(new SnappingPathfinder(water, shore));
+
+		// Idle agent (no queued action) must still be reconciled off the blocked tile.
+		agent.tick();
+
+		assertEquals(shore, agent.getPosition());
+		assertEquals(shore, agent.getPreviousPosition());
+	}
+
+	@Test
 	public void excludesConversationSpeechFromSavedSchedule()
 	{
 		AgentProfile profile = new AgentProfile(UUID.randomUUID(), "Tester", "patient", "bank",
@@ -74,6 +92,7 @@ public class SimAgentResourceTest
 		{
 			@Override public PathResult findPath(WorldPoint from, WorldPoint to) { return PathResult.unreachable(); }
 			@Override public PathResult findPathNear(WorldPoint from, WorldPoint to) { return PathResult.unreachable(); }
+			@Override public WorldPoint nearestStandable(WorldPoint origin) { return null; }
 			@Override public java.util.List<WorldPoint> path(WorldPoint from, WorldPoint to) { return Collections.emptyList(); }
 		});
 		WorldPoint start = agent.getPosition();
@@ -178,6 +197,12 @@ public class SimAgentResourceTest
 		}
 
 		@Override
+		public WorldPoint nearestStandable(WorldPoint origin)
+		{
+			return origin;
+		}
+
+		@Override
 		public java.util.List<WorldPoint> path(WorldPoint from, WorldPoint to)
 		{
 			return straightPath(from, to);
@@ -194,6 +219,41 @@ public class SimAgentResourceTest
 				result.add(cursor);
 			}
 			return result;
+		}
+	}
+
+	/** Treats one tile as blocked and snaps it to a designated standable tile. */
+	private static final class SnappingPathfinder extends OpenPathfinder
+	{
+		private final WorldPoint blocked;
+		private final WorldPoint snapped;
+
+		private SnappingPathfinder(WorldPoint blocked, WorldPoint snapped)
+		{
+			this.blocked = blocked;
+			this.snapped = snapped;
+		}
+
+		@Override
+		public PathResult findPath(WorldPoint from, WorldPoint to)
+		{
+			if (blocked.equals(from) || blocked.equals(to))
+			{
+				return PathResult.unreachable();
+			}
+			return super.findPath(from, to);
+		}
+
+		@Override
+		public PathResult findPathNear(WorldPoint from, WorldPoint to)
+		{
+			return findPath(from, to);
+		}
+
+		@Override
+		public WorldPoint nearestStandable(WorldPoint origin)
+		{
+			return blocked.equals(origin) ? snapped : origin;
 		}
 	}
 

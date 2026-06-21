@@ -338,7 +338,9 @@ public class AgentModelRouter
 			+ ". Personality: " + agent.getProfile().getPersonality() + ". Goal: " + agent.getProfile().getGoal() + ". ";
 		if (lane == ModelLane.ROUTINE)
 		{
-			return shared + "Queue a varied peaceful routine of 3 to 6 actions. Prefer bank_stand, woodcut, fish, idle, navigate, and occasional emote. Choose NET or ROD when fishing. Speak rarely.";
+			return shared + "Queue a varied peaceful routine of 3 to 6 actions. Prefer bank_stand, woodcut, fish, idle, navigate, and occasional emote. "
+				+ "Emote only when it fits the moment (e.g. a quick cheer after a good catch, a think while deciding) and keep it rare. "
+				+ "Choose NET or ROD when fishing. Speak rarely.";
 		}
 		if (conversationRequest != null)
 		{
@@ -347,14 +349,17 @@ public class AgentModelRouter
 			return shared + instruction
 				+ conversationRequest.getRecipient().getProfile().getName()
 				+ ". Do not address them by name unless it is genuinely needed."
-				+ (conversationRequest.getLineNumber() == 1 ? "" : " Respond directly to the latest line without another greeting.");
+				+ (conversationRequest.getLineNumber() == 1 ? "" : " Respond directly to the latest line without another greeting.")
+				+ " A fitting emote alongside your line is welcome when it feels natural, not every turn.";
 		}
 		if (directRequest)
 		{
 			return shared + "The player directly asked you to do something. Decide independently whether it fits your personality and current activity. "
 				+ "To accept, call the relevant action tool and optionally speak. To refuse, speak briefly or do nothing. Always honor stop_following.";
 		}
-		return shared + "React briefly to the supplied social event. Decide whether to speak, emote, remember, act, or do nothing.";
+		return shared + "React briefly to the supplied social event. Decide whether to speak, emote, remember, act, or do nothing. "
+			+ "When you emote, pick one that fits: wave back when greeted, laugh at a joke, nod yes or no to agree or disagree, "
+			+ "shrug or think when unsure, cheer or clap for good news. Emote only when it fits the moment, not every time.";
 	}
 
 	private static String userPrompt(ModelLane lane, SimAgent agent, String playerMessage, String worldContext,
