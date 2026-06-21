@@ -72,6 +72,29 @@ public class GridPathfinder implements Pathfinder
 		return goal == null ? PathResult.unreachable() : routeTo(from, goal);
 	}
 
+	@Override
+	public boolean canStep(WorldPoint from, WorldPoint to)
+	{
+		if (from == null || to == null || from.getPlane() != to.getPlane())
+		{
+			return false;
+		}
+		int dx = to.getX() - from.getX();
+		int dy = to.getY() - from.getY();
+		if (Math.max(Math.abs(dx), Math.abs(dy)) != 1 || !collision.isStandable(to))
+		{
+			return false;
+		}
+		// A puppet can always move off the tile it occupies onto a standable neighbour, even if its
+		// current tile is flagged solid (e.g. it spawned on an object/decoration). This mirrors the
+		// escape route in routeTo; it never relaxes stepping *into* a blocked tile.
+		if (!collision.isStandable(from))
+		{
+			return true;
+		}
+		return canStep(from.getX(), from.getY(), dx, dy, from.getPlane());
+	}
+
 	private PathResult routeTo(WorldPoint from, WorldPoint to)
 	{
 		if (from.equals(to))

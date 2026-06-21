@@ -3,8 +3,10 @@ package io.github.willthehuman.runeslop.sim;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.coords.WorldPoint;
 
+@Slf4j
 public class SimAgent
 {
 	private static final int FOLLOW_DISTANCE = 2;
@@ -28,8 +30,11 @@ public class SimAgent
 	private boolean routineInFlight;
 	private boolean socialInFlight;
 	private WorldPoint activityFacing;
+	private WorldPoint navigationTarget;
+	private boolean navigationExact;
 	private WorldPoint lastFollowTarget;
 	private int followFailures;
+	private int placementIndex;
 
 	public SimAgent(AgentRecord record)
 	{
@@ -51,6 +56,11 @@ public class SimAgent
 	public void setResourceLocator(ResourceLocator resourceLocator)
 	{
 		this.resourceLocator = resourceLocator;
+	}
+
+	public void setPlacementIndex(int placementIndex)
+	{
+		this.placementIndex = Math.max(0, placementIndex);
 	}
 
 	public AgentRecord getRecord()
@@ -172,12 +182,41 @@ public class SimAgent
 		{
 			if (!movement.isEmpty())
 			{
+				WorldPoint next = movement.peekFirst();
+				if (pathfinder == null || !pathfinder.canStep(position, next))
+				{
+					WorldPoint target = navigationTarget;
+					boolean exact = navigationExact;
+					DraynorLocation destination = currentAction.getDestination();
+					if (target == null || !beginNavigation(destination, target, exact))
+					{
+						failNavigation(destination);
+					}
+					else if (movement.isEmpty())
+					{
+						location = destination;
+						currentAction = null;
+						clearNavigation();
+					}
+					else if (!pathfinder.canStep(position, movement.peekFirst()))
+					{
+						// Re-planning produced a step we still cannot take (e.g. the puppet is wedged on
+						// a tile with no escape). Abort to idle instead of looping forever on this tile.
+						WorldPoint blocked = movement.peekFirst();
+						log.debug("Navigation stuck for {}: position {} (standable={}) cannot step to {} "
+							+ "(standable={}); aborting", getProfile().getName(), position,
+							standable(position), blocked, standable(blocked));
+						failNavigation(destination);
+					}
+					return true;
+				}
 				position = movement.removeFirst();
 			}
 			if (movement.isEmpty())
 			{
 				location = currentAction.getDestination();
 				currentAction = null;
+				clearNavigation();
 			}
 		}
 		else if (currentAction.getType() == ActivityType.FOLLOW)
@@ -230,6 +269,7 @@ public class SimAgent
 		else if (currentAction.getType() != ActivityType.NAVIGATE)
 		{
 			activityFacing = null;
+			clearNavigation();
 		}
 
 		startedAction = currentAction;
@@ -257,37 +297,35 @@ public class SimAgent
 	{
 		ActivityType activity = destination == null ? null : destination.resourceActivity();
 		return activity == null || resourceLocator == null ? null
-			: resourceLocator.locate(activity, destination.getPoint(), position);
+			: resourceLocator.locate(activity, destination.getPoint(), position, placementIndex);
 	}
 
 	private boolean beginNavigation(DraynorLocation destination, WorldPoint target, boolean exact)
 	{
-		List<WorldPoint> path;
-		if (pathfinder != null)
+		if (pathfinder == null || target == null)
 		{
-			PathResult result = exact ? pathfinder.findPath(position, target) : pathfinder.findPathNear(position, target);
-			if (!result.isFound())
-			{
-				return false;
-			}
-			path = result.getPath();
+			return false;
 		}
-		else
+		PathResult result = exact ? pathfinder.findPath(position, target) : pathfinder.findPathNear(position, target);
+		if (!result.isFound())
 		{
-			if (target.equals(destination.getPoint()))
-			{
-				path = new java.util.ArrayList<>(straightLine(position, location.getPoint()));
-				path.addAll(DraynorMap.path(location, destination));
-			}
-			else
-			{
-				path = straightLine(position, target);
-			}
+			log.debug("No path for {}: {} -> {} (exact={}, status={})", getProfile().getName(),
+				position, target, exact, result.getStatus());
+			return false;
 		}
 		movement.clear();
-		movement.addAll(path);
+		movement.addAll(result.getPath());
+		navigationTarget = target;
+		navigationExact = exact;
 		remainingTicks = Math.max(1, movement.size());
 		return true;
+	}
+
+	private boolean standable(WorldPoint tile)
+	{
+		// Probe standability through the Pathfinder interface (a zero-length path resolves iff the
+		// tile is standable and in-bounds), avoiding a CollisionMap dependency in this package.
+		return pathfinder != null && tile != null && pathfinder.findPath(tile, tile).isFound();
 	}
 
 	private void failNavigation(DraynorLocation destination)
@@ -297,6 +335,7 @@ public class SimAgent
 		remainingTicks = 0;
 		movement.clear();
 		activityFacing = null;
+		clearNavigation();
 		SimAction dependent = queue.peekFirst();
 		if (dependent != null && dependent.getDestination() == destination
 			&& dependent.getType() != ActivityType.NAVIGATE)
@@ -324,21 +363,18 @@ public class SimAgent
 		}
 		else if (movement.isEmpty() || !playerPosition.equals(lastFollowTarget))
 		{
-			List<WorldPoint> route;
-			if (pathfinder != null)
+			if (pathfinder == null)
 			{
-				PathResult result = pathfinder.findPathNear(position, playerPosition);
-				if (!result.isFound())
-				{
-					recordFollowFailure(playerPosition);
-					return;
-				}
-				route = new java.util.ArrayList<>(result.getPath());
+				recordFollowFailure(playerPosition);
+				return;
 			}
-			else
+			PathResult result = pathfinder.findPathNear(position, playerPosition);
+			if (!result.isFound())
 			{
-				route = new java.util.ArrayList<>(straightLine(position, playerPosition));
+				recordFollowFailure(playerPosition);
+				return;
 			}
+			List<WorldPoint> route = new java.util.ArrayList<>(result.getPath());
 			while (!route.isEmpty() && route.get(route.size() - 1).distanceTo2D(playerPosition) < FOLLOW_DISTANCE)
 			{
 				route.remove(route.size() - 1);
@@ -356,6 +392,12 @@ public class SimAgent
 
 		if (!movement.isEmpty())
 		{
+			WorldPoint next = movement.peekFirst();
+			if (pathfinder == null || !pathfinder.canStep(position, next))
+			{
+				recordFollowFailure(playerPosition);
+				return;
+			}
 			position = movement.removeFirst();
 		}
 		if (--remainingTicks <= 0)
@@ -384,18 +426,10 @@ public class SimAgent
 		followFailures = 0;
 	}
 
-	private static List<WorldPoint> straightLine(WorldPoint from, WorldPoint to)
+	private void clearNavigation()
 	{
-		List<WorldPoint> tiles = new java.util.ArrayList<>();
-		WorldPoint cursor = from;
-		while (!cursor.equals(to))
-		{
-			int dx = Integer.compare(to.getX(), cursor.getX());
-			int dy = Integer.compare(to.getY(), cursor.getY());
-			cursor = new WorldPoint(cursor.getX() + dx, cursor.getY() + dy, to.getPlane());
-			tiles.add(cursor);
-		}
-		return tiles;
+		navigationTarget = null;
+		navigationExact = false;
 	}
 
 	public SimAction consumeStartedAction()

@@ -11,6 +11,7 @@ import java.lang.reflect.Proxy;
 import net.runelite.api.Client;
 import net.runelite.api.CollisionDataFlag;
 import net.runelite.api.GameObject;
+import net.runelite.api.NPC;
 import net.runelite.api.ObjectComposition;
 import net.runelite.api.Point;
 import net.runelite.api.Scene;
@@ -23,6 +24,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -138,6 +140,50 @@ public class SceneResourceTrackerTest
 		assertNull(SceneResourceTracker.selectTarget(
 			Collections.singletonList(Collections.singleton(point(3090, 3230))),
 			point(3090, 3230), point(3085, 3230), unavailable, new GridPathfinder(unavailable)));
+	}
+
+	@Test
+	public void distributesAgentsAcrossReachableStandTiles()
+	{
+		FakeCollisionMap collision = new FakeCollisionMap();
+		GridPathfinder pathfinder = new GridPathfinder(collision);
+		Set<WorldPoint> fishingSpot = Collections.singleton(point(3090, 3230));
+
+		ResourceTarget first = SceneResourceTracker.selectTarget(Collections.singletonList(fishingSpot),
+			point(3090, 3230), point(3085, 3230), collision, pathfinder, 0);
+		ResourceTarget second = SceneResourceTracker.selectTarget(Collections.singletonList(fishingSpot),
+			point(3090, 3230), point(3085, 3230), collision, pathfinder, 1);
+
+		assertNotNull(first);
+		assertNotNull(second);
+		assertNotEquals(first.getStand(), second.getStand());
+		assertEquals(first.getFace(), second.getFace());
+	}
+
+	@Test
+	public void tracksFishingSpotByNameAcrossNpcIdChanges()
+	{
+		FakeCollisionMap collision = new FakeCollisionMap();
+		WorldPoint spotLocation = point(3087, 3227);
+		NPC fishingSpot = proxy(NPC.class, (method, args) ->
+		{
+			switch (method.getName())
+			{
+				case "getId": return 999_999;
+				case "getName": return "Fishing spot";
+				case "getWorldLocation": return spotLocation;
+				default: return defaultValue(method.getReturnType());
+			}
+		});
+		SceneResourceTracker tracker = new SceneResourceTracker(null, collision, new GridPathfinder(collision));
+
+		tracker.addNpc(fishingSpot);
+		ResourceTarget target = tracker.locate(io.github.willthehuman.runeslop.sim.ActivityType.FISH,
+			point(3086, 3228), point(3085, 3230), 0);
+
+		assertNotNull(target);
+		assertEquals(spotLocation, target.getFace());
+		assertNotEquals(spotLocation, target.getStand());
 	}
 
 	private static Set<WorldPoint> set(WorldPoint... points)

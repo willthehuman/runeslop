@@ -23,6 +23,9 @@ asking it to act, for example `BaitTaken, follow me` or `AxeQuestion, go woodcut
 The puppet may accept or refuse according to its personality. Following is local
 and temporary, and `Name, stop following` always stops it.
 
+Right-click a puppet to see its name in a local `Examine` entry. When several
+puppets share a tile, the menu lists every puppet on that tile.
+
 ## Development
 
 The project targets Java 11. Run the tests with:

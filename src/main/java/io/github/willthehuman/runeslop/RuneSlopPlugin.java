@@ -25,6 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
+import net.runelite.api.MenuAction;
 import net.runelite.api.Player;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.ClientTick;
@@ -35,6 +36,7 @@ import net.runelite.api.events.GameObjectSpawned;
 import net.runelite.api.events.NpcChanged;
 import net.runelite.api.events.NpcDespawned;
 import net.runelite.api.events.NpcSpawned;
+import net.runelite.api.events.PostMenuSort;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -97,7 +99,7 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		resourcePathfinder = new GridPathfinder(collisionMap);
 		resourceTracker = new SceneResourceTracker(client, collisionMap, resourcePathfinder);
 		engine.setResourceLocator(resourceTracker);
-		applyPathfinder();
+		engine.setPathfinder(resourcePathfinder);
 		modelRouter = new AgentModelRouter(config, clientThread, llmHttpClient,
 			new AgentSkillRegistry(), engine, this::persistState);
 		overlayManager.add(overlay);
@@ -123,7 +125,7 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		{
 			resourceTracker.clear();
 		}
-		puppetManager.deactivate();
+		clientThread.invoke(puppetManager::deactivate);
 		overlayManager.remove(overlay);
 		castRepository.shutdown();
 		modelRouter = null;
@@ -164,6 +166,25 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		if (populationVisible)
 		{
 			puppetManager.onClientTick();
+		}
+	}
+
+	@Subscribe
+	public void onPostMenuSort(PostMenuSort event)
+	{
+		if (!populationVisible || engine == null)
+		{
+			return;
+		}
+		for (SimAgent agent : puppetManager.getHoveredAgents(engine.getAgents(), client.getMouseCanvasPosition()))
+		{
+			String name = agent.getProfile().getName();
+			client.createMenuEntry(-1)
+				.setOption("Examine")
+				.setTarget("<col=00ffff>" + name)
+				.setType(MenuAction.RUNELITE_LOW_PRIORITY)
+				.onClick(entry -> client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+					name + " is a simulated RuneSlop agent.", null));
 		}
 	}
 
@@ -269,19 +290,7 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 			}
 			engine.load(engine.getCastState(), config.population());
 		}
-		else if ("collisionAwarePathing".equals(event.getKey()))
-		{
-			applyPathfinder();
-		}
 		refreshPopulationVisibility();
-	}
-
-	private void applyPathfinder()
-	{
-		if (engine != null)
-		{
-			engine.setPathfinder(config.collisionAwarePathing() ? resourcePathfinder : null);
-		}
 	}
 
 	private WorldSnapshot captureWorldSnapshot()

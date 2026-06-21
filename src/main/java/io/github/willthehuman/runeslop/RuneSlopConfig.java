@@ -72,12 +72,6 @@ public interface RuneSlopConfig extends Config
 		return 12;
 	}
 
-	@ConfigItem(keyName = "collisionAwarePathing", name = "Collision-aware pathing", description = "Route puppets around real walls and water using live collision data", section = populationSection, position = 8)
-	default boolean collisionAwarePathing()
-	{
-		return true;
-	}
-
 	@ConfigItem(keyName = "liveWorldContext", name = "Live world context", description = "Let local (Ollama) puppets react to live data such as nearby real players; never sent to OpenRouter", section = populationSection, position = 9)
 	default boolean liveWorldContext()
 	{

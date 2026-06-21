@@ -10,25 +10,38 @@ import net.runelite.api.gameval.NpcID;
  */
 public enum AppearancePreset
 {
-	MAN(NpcID.MAN),
-	MAN_2(NpcID.MAN2),
-	MAN_3(NpcID.MAN3),
-	MAN_4(NpcID.MAN4),
-	WOMAN(NpcID.WOMAN),
-	WOMAN_2(NpcID.WOMAN2),
-	WOMAN_3(NpcID.WOMAN3),
-	BANKER_1(NpcID.BANKER1),
-	BANKER_2(NpcID.BANKER2);
+	MAN(NpcID.MAN, BodyType.MALE),
+	MAN_2(NpcID.MAN2, BodyType.MALE),
+	MAN_3(NpcID.MAN3, BodyType.MALE),
+	MAN_4(NpcID.MAN4, BodyType.MALE),
+	WOMAN(NpcID.WOMAN, BodyType.FEMALE),
+	WOMAN_2(NpcID.WOMAN2, BodyType.FEMALE),
+	WOMAN_3(NpcID.WOMAN3, BodyType.FEMALE),
+	BANKER_1(NpcID.BANKER1, BodyType.MALE),
+	BANKER_2(NpcID.BANKER2, BodyType.MALE);
 
 	private final int npcId;
+	private final BodyType bodyType;
 
-	AppearancePreset(int npcId)
+	AppearancePreset(int npcId, BodyType bodyType)
 	{
 		this.npcId = npcId;
+		this.bodyType = bodyType;
 	}
 
 	public int getNpcId()
 	{
 		return npcId;
+	}
+
+	public BodyType getBodyType()
+	{
+		return bodyType;
+	}
+
+	public enum BodyType
+	{
+		MALE,
+		FEMALE
 	}
 }

@@ -84,6 +84,35 @@ public class GridPathfinderTest
 		assertEquals(PathResult.Status.UNREACHABLE, exact.getStatus());
 	}
 
+	@Test
+	public void revalidatesEachAdjacentStepAgainstCurrentCollision()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		GridPathfinder finder = new GridPathfinder(map);
+		WorldPoint from = new WorldPoint(3085, 3230, 0);
+		WorldPoint next = new WorldPoint(3086, 3230, 0);
+
+		assertTrue(finder.canStep(from, next));
+		map.block(next.getX(), next.getY());
+		assertFalse(finder.canStep(from, next));
+		assertFalse(finder.canStep(from, new WorldPoint(3087, 3230, 0)));
+	}
+
+	@Test
+	public void canStepOffABlockedTileButNotIntoOne()
+	{
+		FakeCollisionMap map = new FakeCollisionMap();
+		GridPathfinder finder = new GridPathfinder(map);
+		WorldPoint stuck = new WorldPoint(3085, 3230, 0);
+		WorldPoint escape = new WorldPoint(3086, 3230, 0);
+		map.block(stuck.getX(), stuck.getY());
+
+		// A puppet wedged on a solid tile must be allowed to step off onto a standable neighbour.
+		assertTrue(finder.canStep(stuck, escape));
+		// ...but never the reverse: stepping into the blocked tile stays forbidden.
+		assertFalse(finder.canStep(escape, stuck));
+	}
+
 	private static void assertContiguousFrom(WorldPoint from, List<WorldPoint> path)
 	{
 		WorldPoint previous = from;

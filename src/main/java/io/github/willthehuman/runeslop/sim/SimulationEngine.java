@@ -60,6 +60,7 @@ public class SimulationEngine
 		for (int i = 0; i < count; i++)
 		{
 			SimAgent agent = new SimAgent(castState.getAgents().get(i));
+			agent.setPlacementIndex(i);
 			agent.setPathfinder(pathfinder);
 			agent.setResourceLocator(resourceLocator);
 			if (agent.getQueueSize() == 0)

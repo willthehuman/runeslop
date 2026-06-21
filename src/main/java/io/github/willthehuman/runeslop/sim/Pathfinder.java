@@ -4,9 +4,9 @@ import java.util.List;
 import net.runelite.api.coords.WorldPoint;
 
 /**
- * Produces a tile-by-tile movement path from one world point to another. Implementations may
- * be collision-aware or a simple straight line. The returned list excludes {@code from} and
- * ends at (or adjacent to) {@code to}; it is never null. An empty list means "no movement".
+ * Produces a collision-safe tile-by-tile movement path from one world point to another. The
+ * returned list excludes {@code from} and ends at (or adjacent to) {@code to}; it is never null.
+ * An empty list means "no movement".
  */
 public interface Pathfinder
 {
@@ -21,6 +21,20 @@ public interface Pathfinder
 	 * This never substitutes an unsafe straight line.
 	 */
 	PathResult findPathNear(WorldPoint from, WorldPoint to);
+
+	/**
+	 * Checks one adjacent movement step against the current collision state.
+	 */
+	default boolean canStep(WorldPoint from, WorldPoint to)
+	{
+		if (from == null || to == null || from.getPlane() != to.getPlane()
+			|| from.distanceTo2D(to) != 1)
+		{
+			return false;
+		}
+		PathResult result = findPath(from, to);
+		return result.isFound() && result.getPath().size() == 1 && to.equals(result.getPath().get(0));
+	}
 
 	List<WorldPoint> path(WorldPoint from, WorldPoint to);
 }

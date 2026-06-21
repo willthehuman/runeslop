@@ -28,7 +28,6 @@ import net.runelite.api.Scene;
 import net.runelite.api.Tile;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.WorldPoint;
-import net.runelite.api.gameval.NpcID;
 import net.runelite.api.gameval.ObjectID;
 
 /**
@@ -43,7 +42,7 @@ public class SceneResourceTracker implements ResourceLocator
 		ObjectID.BANKBOOTH, ObjectID.BANKBOOTH_MULTI, ObjectID.BANKBOOTH_END_LEFT,
 		ObjectID.BANKBOOTH_END_RIGHT, ObjectID.BANKBOOTHCLOSED,
 		ObjectID.BANKBOOTHCLOSED_END_LEFT, ObjectID.BANKBOOTHCLOSED_END_RIGHT));
-	private static final Set<Integer> FISHING_IDS = Collections.singleton(NpcID._0_48_50_SALTFISH);
+	private static final String FISHING_SPOT_NAME = "Fishing spot";
 
 	private final Client client;
 	private final CollisionMap collision;
@@ -152,10 +151,16 @@ public class SceneResourceTracker implements ResourceLocator
 
 	public void addNpc(NPC npc)
 	{
-		if (npc != null && FISHING_IDS.contains(npc.getId()) && DraynorLocation.isInZone(npc.getWorldLocation()))
+		if (isFishingSpot(npc) && DraynorLocation.isInZone(npc.getWorldLocation()))
 		{
 			fishingSpots.add(npc);
 		}
+	}
+
+	private static boolean isFishingSpot(NPC npc)
+	{
+		String name = npc == null ? null : npc.getName();
+		return name != null && name.contains(FISHING_SPOT_NAME);
 	}
 
 	public void removeNpc(NPC npc)
@@ -171,6 +176,13 @@ public class SceneResourceTracker implements ResourceLocator
 
 	@Override
 	public ResourceTarget locate(ActivityType activity, WorldPoint anchor, WorldPoint actorPosition)
+	{
+		return locate(activity, anchor, actorPosition, -1);
+	}
+
+	@Override
+	public ResourceTarget locate(ActivityType activity, WorldPoint anchor, WorldPoint actorPosition,
+		int placementIndex)
 	{
 		if (activity == null || anchor == null || actorPosition == null)
 		{
@@ -196,7 +208,7 @@ public class SceneResourceTracker implements ResourceLocator
 				footprints.addAll(tracked.values());
 			}
 		}
-		return selectTarget(footprints, anchor, actorPosition, collision, pathfinder);
+		return selectTarget(footprints, anchor, actorPosition, collision, pathfinder, placementIndex);
 	}
 
 	void addFootprint(ActivityType activity, long key, Set<WorldPoint> footprint)
@@ -206,6 +218,12 @@ public class SceneResourceTracker implements ResourceLocator
 
 	static ResourceTarget selectTarget(List<Set<WorldPoint>> footprints, WorldPoint anchor,
 		WorldPoint actorPosition, CollisionMap collision, Pathfinder pathfinder)
+	{
+		return selectTarget(footprints, anchor, actorPosition, collision, pathfinder, -1);
+	}
+
+	static ResourceTarget selectTarget(List<Set<WorldPoint>> footprints, WorldPoint anchor,
+		WorldPoint actorPosition, CollisionMap collision, Pathfinder pathfinder, int placementIndex)
 	{
 		if (collision == null || pathfinder == null)
 		{
@@ -221,6 +239,7 @@ public class SceneResourceTracker implements ResourceLocator
 			List<WorldPoint> candidates = border(footprint);
 			ResourceTarget best = null;
 			int bestLength = Integer.MAX_VALUE;
+			List<ResourceTarget> reachable = new ArrayList<>();
 			for (WorldPoint candidate : candidates)
 			{
 				if (!collision.isStandable(candidate))
@@ -232,15 +251,18 @@ public class SceneResourceTracker implements ResourceLocator
 				{
 					continue;
 				}
+				ResourceTarget target = new ResourceTarget(candidate, closest(footprint, candidate));
+				reachable.add(target);
 				if (best == null || route.getPath().size() < bestLength)
 				{
 					bestLength = route.getPath().size();
-					best = new ResourceTarget(candidate, closest(footprint, candidate));
+					best = target;
 				}
 			}
-			if (best != null)
+			if (!reachable.isEmpty())
 			{
-				return best;
+				return placementIndex < 0 ? best
+					: reachable.get(Math.floorMod(placementIndex, reachable.size()));
 			}
 		}
 		return null;

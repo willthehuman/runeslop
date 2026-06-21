@@ -6,9 +6,11 @@ import io.github.willthehuman.runeslop.sim.DraynorLocation;
 import io.github.willthehuman.runeslop.sim.FishingMethod;
 import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
+import java.awt.Shape;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,10 +19,14 @@ import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.AnimationController;
 import net.runelite.api.Client;
+import net.runelite.api.ItemComposition;
 import net.runelite.api.Model;
 import net.runelite.api.ModelData;
 import net.runelite.api.NPCComposition;
+import net.runelite.api.Perspective;
+import net.runelite.api.Point;
 import net.runelite.api.RuneLiteObject;
+import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.AnimationID;
@@ -33,8 +39,8 @@ public class PuppetManager
 
 	private final Client client;
 	private final Map<UUID, Puppet> puppets = new HashMap<>();
-	private final Map<Integer, Model> models = new HashMap<>();
 	private final Set<Integer> failedModels = new HashSet<>();
+	private final Set<Integer> failedToolModels = new HashSet<>();
 	private final Set<Long> failedAnimations = new HashSet<>();
 
 	@Inject
@@ -45,12 +51,10 @@ public class PuppetManager
 
 	public void activate(List<SimAgent> agents)
 	{
-		Set<UUID> visible = visibleAgentIds(agents);
 		for (SimAgent agent : agents)
 		{
 			Puppet puppet = puppets.computeIfAbsent(agent.getProfile().getId(), ignored -> create(agent));
-			if (puppet != null && visible.contains(agent.getProfile().getId())
-				&& puppet.modelReady && !puppet.object.isActive())
+			if (puppet != null && puppet.modelReady && !puppet.object.isActive())
 			{
 				puppet.object.setActive(true);
 			}
@@ -59,7 +63,6 @@ public class PuppetManager
 
 	public void onGameTick(List<SimAgent> agents)
 	{
-		Set<UUID> visible = visibleAgentIds(agents);
 		for (SimAgent agent : agents)
 		{
 			Puppet puppet = puppets.get(agent.getProfile().getId());
@@ -75,40 +78,20 @@ public class PuppetManager
 			{
 				continue;
 			}
-			if (!visible.contains(agent.getProfile().getId()))
-			{
-				if (puppet.object.isActive())
-				{
-					puppet.object.setActive(false);
-				}
-				puppet.source = agent.getPosition();
-				puppet.target = agent.getPosition();
-				puppet.moveStartCycle = client.getGameCycle();
-				continue;
-			}
 
-			int desiredNpcId = modelNpcId(agent);
-			Model desiredModel = model(desiredNpcId);
-			if (desiredModel == null && desiredNpcId != baseNpcId(agent))
+			int desiredNpcId = baseNpcId(agent);
+			ToolModelSpec desiredTool = toolFor(agent);
+			if (!puppet.modelReady || puppet.baseNpcId != desiredNpcId || puppet.tool != desiredTool)
 			{
-				if (failedModels.add(desiredNpcId))
+				Model desiredModel = buildAgentModel(agent, desiredNpcId, desiredTool);
+				if (desiredModel != null)
 				{
-					log.debug("Unable to load skilling puppet model {}; using base appearance", desiredNpcId);
+					puppet.object.setModel(desiredModel);
+					puppet.baseNpcId = desiredNpcId;
+					puppet.tool = desiredTool;
+					puppet.modelReady = true;
+					puppet.animationId = Integer.MIN_VALUE;
 				}
-				desiredNpcId = baseNpcId(agent);
-				desiredModel = model(desiredNpcId);
-			}
-			if (desiredModel == null && desiredNpcId != NpcID.MAN)
-			{
-				desiredNpcId = NpcID.MAN;
-				desiredModel = model(desiredNpcId);
-			}
-			if (desiredModel != null && (!puppet.modelReady || puppet.modelNpcId != desiredNpcId))
-			{
-				puppet.object.setModel(desiredModel);
-				puppet.modelNpcId = desiredNpcId;
-				puppet.modelReady = true;
-				puppet.animationId = Integer.MIN_VALUE;
 			}
 			if (puppet.modelReady && !puppet.object.isActive())
 			{
@@ -171,8 +154,8 @@ public class PuppetManager
 			puppet.object.setActive(false);
 		}
 		puppets.clear();
-		models.clear();
 		failedModels.clear();
+		failedToolModels.clear();
 		failedAnimations.clear();
 	}
 
@@ -188,17 +171,13 @@ public class PuppetManager
 			return null;
 		}
 		RuneLiteObject object = client.createRuneLiteObject();
-		int modelNpcId = modelNpcId(agent);
-		Model model = model(modelNpcId);
-		if (model == null && modelNpcId != baseNpcId(agent))
+		int baseNpcId = baseNpcId(agent);
+		ToolModelSpec tool = toolFor(agent);
+		Model model = buildAgentModel(agent, baseNpcId, tool);
+		if (model == null && baseNpcId != NpcID.MAN)
 		{
-			modelNpcId = baseNpcId(agent);
-			model = model(modelNpcId);
-		}
-		if (model == null && modelNpcId != NpcID.MAN)
-		{
-			modelNpcId = NpcID.MAN;
-			model = model(modelNpcId);
+			baseNpcId = NpcID.MAN;
+			model = buildAgentModel(agent, baseNpcId, tool);
 		}
 		if (model != null)
 		{
@@ -208,25 +187,55 @@ public class PuppetManager
 		object.setOrientation(0);
 		object.setRadius(60);
 		object.setDrawFrontTilesFirst(true);
-		return new Puppet(object, agent.getPosition(), client.getGameCycle(), model != null, modelNpcId);
+		object.setShouldLoop(true);
+		return new Puppet(object, agent.getPosition(), client.getGameCycle(), model != null, baseNpcId, tool);
 	}
 
-	private Model model(int npcId)
+	private Model buildAgentModel(SimAgent agent, int npcId, ToolModelSpec tool)
 	{
-		Model cached = models.get(npcId);
-		if (cached != null)
+		ModelData body = buildNpcModelData(npcId);
+		if (body == null)
 		{
-			return cached;
+			if (failedModels.add(npcId))
+			{
+				log.debug("Unable to load puppet body model for npc {}", npcId);
+			}
+			return null;
 		}
-		Model built = buildNpcModel(npcId);
-		if (built != null)
+
+		ModelData combined = body;
+		if (tool != ToolModelSpec.NONE)
 		{
-			models.put(npcId, built);
+			AppearancePreset preset = agent.getProfile().getAppearance();
+			AppearancePreset.BodyType bodyType = preset == null
+				? AppearancePreset.BodyType.MALE : preset.getBodyType();
+			ModelData equipment = buildToolModelData(tool, bodyType);
+			if (equipment != null)
+			{
+				int toolModelId = tool.modelId(bodyType);
+				try
+				{
+					ModelData merged = client.mergeModels(body, equipment);
+					if (merged == null)
+					{
+						throw new IllegalStateException("client returned no merged model");
+					}
+					combined = detach(merged);
+				}
+				catch (RuntimeException ex)
+				{
+					if (failedToolModels.add(toolModelId))
+					{
+						log.debug("Unable to merge worn tool model {} for {}; using body only",
+							toolModelId, tool, ex);
+					}
+				}
+			}
 		}
-		return built;
+		return combined.light();
 	}
 
-	private Model buildNpcModel(int npcId)
+	private ModelData buildNpcModelData(int npcId)
 	{
 		try
 		{
@@ -263,7 +272,7 @@ public class PuppetManager
 			// Detach the geometry/colours from the shared scene buffers so each puppet owns its
 			// mesh; without this the lit model aliases the client's temporary render buffers and
 			// the puppet flickers into nearby players/NPCs as the scene re-renders.
-			ModelData data = merged.cloneVertices().cloneColors();
+			ModelData data = detach(merged);
 			short[] find = composition.getColorToReplace();
 			short[] replace = composition.getColorToReplaceWith();
 			if (find != null && replace != null)
@@ -273,7 +282,7 @@ public class PuppetManager
 					data.recolor(find[i], replace[i]);
 				}
 			}
-			return data.light();
+			return data;
 		}
 		catch (RuntimeException ex)
 		{
@@ -282,10 +291,90 @@ public class PuppetManager
 		}
 	}
 
+	private ModelData buildToolModelData(ToolModelSpec tool, AppearancePreset.BodyType bodyType)
+	{
+		int modelId = tool.modelId(bodyType);
+		if (failedToolModels.contains(modelId))
+		{
+			return null;
+		}
+		try
+		{
+			ModelData loaded = client.loadModelData(modelId);
+			if (!tool.isCompatible(loaded))
+			{
+				if (failedToolModels.add(modelId))
+				{
+					log.debug("Worn tool model {} for {} failed its cache fingerprint; using body only",
+						modelId, tool);
+				}
+				return null;
+			}
+
+			ModelData data = detach(loaded);
+			int yOffset = tool.yOffset(bodyType);
+			if (yOffset != 0)
+			{
+				data.translate(0, yOffset, 0);
+			}
+			ItemComposition item = client.getItemDefinition(tool.getItemId());
+			if (item != null)
+			{
+				applyRecolors(data, item.getColorToReplace(), item.getColorToReplaceWith());
+				applyRetextures(data, item.getTextureToReplace(), item.getTextureToReplaceWith());
+			}
+			return data;
+		}
+		catch (RuntimeException ex)
+		{
+			if (failedToolModels.add(modelId))
+			{
+				log.debug("Unable to construct worn tool model {} for {}; using body only", modelId, tool, ex);
+			}
+			return null;
+		}
+	}
+
+	private static ModelData detach(ModelData data)
+	{
+		ModelData detached = data.cloneVertices().cloneColors();
+		if (detached.getFaceTextures() != null)
+		{
+			detached = detached.cloneTextures();
+		}
+		if (detached.getFaceTransparencies() != null)
+		{
+			detached = detached.cloneTransparencies();
+		}
+		return detached;
+	}
+
+	private static void applyRecolors(ModelData data, short[] find, short[] replace)
+	{
+		if (find != null && replace != null)
+		{
+			for (int i = 0; i < Math.min(find.length, replace.length); i++)
+			{
+				data.recolor(find[i], replace[i]);
+			}
+		}
+	}
+
+	private static void applyRetextures(ModelData data, short[] find, short[] replace)
+	{
+		if (find != null && replace != null)
+		{
+			for (int i = 0; i < Math.min(find.length, replace.length); i++)
+			{
+				data.retexture(find[i], replace[i]);
+			}
+		}
+	}
+
 	private void setAnimation(Puppet puppet, SimAgent agent)
 	{
 		int animation = animationFor(agent);
-		long key = ((long) puppet.modelNpcId << 32) ^ (animation & 0xFFFFFFFFL);
+		long key = ((long) puppet.baseNpcId << 32) ^ (animation & 0xFFFFFFFFL);
 		if (animation == puppet.animationId || !puppet.modelReady || failedAnimations.contains(key))
 		{
 			return;
@@ -311,11 +400,13 @@ public class PuppetManager
 		SimAction action = agent.getCurrentAction();
 		if (action == null)
 		{
-			return AnimationID.HUMAN_READY;
+			return agent.getPosition().equals(agent.getPreviousPosition())
+				? AnimationID.HUMAN_READY : AnimationID.HUMAN_WALK_F;
 		}
 		if (action.getType() == ActivityType.NAVIGATE)
 		{
-			return AnimationID.HUMAN_WALK_F;
+			return agent.getPosition().equals(agent.getPreviousPosition())
+				? AnimationID.HUMAN_READY : AnimationID.HUMAN_WALK_F;
 		}
 		if (action.getType() == ActivityType.FOLLOW)
 		{
@@ -324,12 +415,12 @@ public class PuppetManager
 		}
 		if (action.getType() == ActivityType.WOODCUT)
 		{
-			return AnimationID.MISC_HUMAN_WOODCUTTING_STEEL_AXE;
+			return AnimationID.HUMAN_WOODCUTTING_STEEL_AXE;
 		}
 		if (action.getType() == ActivityType.FISH)
 		{
 			return action.getFishingMethod() == FishingMethod.ROD
-				? AnimationID.HUMAN_FISHING_CASTING_NPC : AnimationID.MISC_FISH_ONSPOT;
+				? AnimationID.HUMAN_FISHING_CASTING : AnimationID.HUMAN_SMALLNET;
 		}
 		if (action.getType() == ActivityType.EMOTE)
 		{
@@ -344,35 +435,75 @@ public class PuppetManager
 		return AnimationID.HUMAN_READY;
 	}
 
-	static int modelNpcId(SimAgent agent)
+	static ToolModelSpec toolFor(SimAgent agent)
 	{
 		SimAction action = agent.getCurrentAction();
 		if (action != null && action.getType() == ActivityType.WOODCUT)
 		{
-			return NpcID.MISC_LUMBERJACK;
+			return ToolModelSpec.STEEL_AXE;
 		}
 		if (action != null && action.getType() == ActivityType.FISH)
 		{
 			return action.getFishingMethod() == FishingMethod.ROD
-				? NpcID.AIDE_TUTOR_FISHING : NpcID.MISC_FISHERMAN;
+				? ToolModelSpec.FISHING_ROD : ToolModelSpec.SMALL_NET;
 		}
-		return baseNpcId(agent);
+		return ToolModelSpec.NONE;
 	}
 
-	private static int baseNpcId(SimAgent agent)
+	static int baseNpcId(SimAgent agent)
 	{
 		AppearancePreset preset = agent.getProfile().getAppearance();
 		return preset == null ? NpcID.MAN : preset.getNpcId();
 	}
 
-	static Set<UUID> visibleAgentIds(List<SimAgent> agents)
+	public List<SimAgent> getHoveredAgents(List<SimAgent> agents, Point mouse)
 	{
-		Map<WorldPoint, UUID> firstByTile = new LinkedHashMap<>();
+		WorldView worldView = client.getTopLevelWorldView();
+		if (mouse == null || worldView == null)
+		{
+			return java.util.Collections.emptyList();
+		}
+		Set<WorldPoint> hoveredTiles = new LinkedHashSet<>();
 		for (SimAgent agent : agents)
 		{
-			firstByTile.putIfAbsent(agent.getPosition(), agent.getProfile().getId());
+			Puppet puppet = puppets.get(agent.getProfile().getId());
+			if (puppet == null || !puppet.modelReady || !puppet.object.isActive())
+			{
+				continue;
+			}
+			Model model = puppet.object.getModel();
+			if (model == null)
+			{
+				continue;
+			}
+			try
+			{
+				Shape clickbox = Perspective.getClickbox(client, worldView, model,
+					puppet.object.getOrientation(), puppet.object.getX(), puppet.object.getY(), puppet.object.getZ());
+				if (clickbox != null && clickbox.contains(mouse.getX(), mouse.getY()))
+				{
+					hoveredTiles.add(agent.getPosition());
+				}
+			}
+			catch (RuntimeException ignored)
+			{
+				// A scene rebuild can invalidate the current transformed model for one client tick.
+			}
 		}
-		return new HashSet<>(firstByTile.values());
+		return agentsOnTiles(agents, hoveredTiles);
+	}
+
+	static List<SimAgent> agentsOnTiles(List<SimAgent> agents, Set<WorldPoint> tiles)
+	{
+		List<SimAgent> matches = new ArrayList<>();
+		for (SimAgent agent : agents)
+		{
+			if (tiles.contains(agent.getPosition()))
+			{
+				matches.add(agent);
+			}
+		}
+		return matches;
 	}
 
 	public LocalPoint getLocalLocation(SimAgent agent)
@@ -422,16 +553,19 @@ public class PuppetManager
 		private int moveStartCycle;
 		private int animationId = Integer.MIN_VALUE;
 		private boolean modelReady;
-		private int modelNpcId;
+		private int baseNpcId;
+		private ToolModelSpec tool;
 
-		private Puppet(RuneLiteObject object, WorldPoint point, int moveStartCycle, boolean modelReady, int modelNpcId)
+		private Puppet(RuneLiteObject object, WorldPoint point, int moveStartCycle, boolean modelReady,
+			int baseNpcId, ToolModelSpec tool)
 		{
 			this.object = object;
 			this.source = point;
 			this.target = point;
 			this.moveStartCycle = moveStartCycle;
 			this.modelReady = modelReady;
-			this.modelNpcId = modelNpcId;
+			this.baseNpcId = baseNpcId;
+			this.tool = tool;
 		}
 	}
 }
