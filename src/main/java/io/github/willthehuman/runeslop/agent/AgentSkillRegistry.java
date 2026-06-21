@@ -3,8 +3,10 @@ package io.github.willthehuman.runeslop.agent;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import io.github.willthehuman.runeslop.ModelLane;
 import io.github.willthehuman.runeslop.sim.ActivityType;
 import io.github.willthehuman.runeslop.sim.DraynorLocation;
+import io.github.willthehuman.runeslop.sim.FishingMethod;
 import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
 import java.util.ArrayList;
@@ -25,6 +27,8 @@ public class AgentSkillRegistry
 		register(new ActivitySkill("bank_stand", ActivityType.BANK_STAND, 10, 180));
 		register(new ActivitySkill("woodcut", ActivityType.WOODCUT, 10, 180));
 		register(new ActivitySkill("fish", ActivityType.FISH, 10, 180));
+		register(new FollowSkill());
+		register(new StopFollowingSkill());
 		register(new IdleSkill());
 		register(new EmoteSkill());
 		register(new SpeakSkill());
@@ -46,10 +50,24 @@ public class AgentSkillRegistry
 
 	public JsonArray toolSchemas()
 	{
+		return toolSchemas(null, false, true);
+	}
+
+	public JsonArray toolSchemas(ModelLane lane, boolean ambientConversation, boolean directRequest)
+	{
 		JsonArray result = new JsonArray();
-		for (AgentSkill skill : skills.values())
+		for (Map.Entry<String, AgentSkill> entry : skills.entrySet())
 		{
-			result.add(skill.getToolSchema());
+			String name = entry.getKey();
+			if (ambientConversation && !("speak".equals(name) || "remember".equals(name) || "emote".equals(name)))
+			{
+				continue;
+			}
+			if (!directRequest && ("follow_player".equals(name) || "stop_following".equals(name)))
+			{
+				continue;
+			}
+			result.add(entry.getValue().getToolSchema());
 		}
 		return result;
 	}
@@ -118,7 +136,14 @@ public class AgentSkillRegistry
 			{
 				return SkillResult.rejected("Invalid destination");
 			}
-			agent.enqueue(SimAction.navigate(destination), context.getQueueLimit());
+			if (context.isDirectSocial())
+			{
+				agent.enqueueFirst(SimAction.navigate(destination), context.getQueueLimit());
+			}
+			else
+			{
+				agent.enqueue(SimAction.navigate(destination), context.getQueueLimit());
+			}
 			return SkillResult.accepted("Queued travel to " + destination.name());
 		}
 	}
@@ -131,7 +156,7 @@ public class AgentSkillRegistry
 
 		private ActivitySkill(String name, ActivityType activity, int minSeconds, int maxSeconds)
 		{
-			super(name, "Queue a synthetic " + name.replace('_', ' ') + " activity.", activityParameters());
+			super(name, "Queue a synthetic " + name.replace('_', ' ') + " activity.", activityParameters(activity));
 			this.activity = activity;
 			this.minSeconds = minSeconds;
 			this.maxSeconds = maxSeconds;
@@ -146,12 +171,64 @@ public class AgentSkillRegistry
 				return SkillResult.rejected("Location does not support " + getName());
 			}
 			int seconds = clamp(integer(arguments, "duration_seconds", 45), minSeconds, maxSeconds);
-			if (agent.getLocation() != location)
+			SimAction action = activity == ActivityType.FISH
+				? SimAction.fish(location, secondsToTicks(seconds), parseFishingMethod(arguments))
+				: SimAction.activity(activity, location, secondsToTicks(seconds));
+			if (context.isDirectSocial())
 			{
-				agent.enqueue(SimAction.navigate(location), context.getQueueLimit());
+				agent.enqueueFirst(action, context.getQueueLimit());
+				if (agent.getLocation() != location)
+				{
+					agent.enqueueFirst(SimAction.navigate(location), context.getQueueLimit());
+				}
 			}
-			agent.enqueue(SimAction.activity(activity, location, secondsToTicks(seconds)), context.getQueueLimit());
+			else
+			{
+				if (agent.getLocation() != location)
+				{
+					agent.enqueue(SimAction.navigate(location), context.getQueueLimit());
+				}
+				agent.enqueue(action, context.getQueueLimit());
+			}
 			return SkillResult.accepted("Queued " + getName() + " for " + seconds + " seconds");
+		}
+	}
+
+	private static final class FollowSkill extends BaseSkill
+	{
+		private FollowSkill()
+		{
+			super("follow_player", "Follow the requesting player for up to two minutes. Use only after deciding to accept their request.", objectSchema());
+		}
+
+		@Override
+		public SkillResult apply(SimAgent agent, JsonObject arguments, SkillContext context)
+		{
+			if (!context.isDirectSocial())
+			{
+				return SkillResult.rejected("Following requires a direct player request");
+			}
+			agent.enqueueFirst(SimAction.follow(200), context.getQueueLimit());
+			return SkillResult.accepted("Started following player");
+		}
+	}
+
+	private static final class StopFollowingSkill extends BaseSkill
+	{
+		private StopFollowingSkill()
+		{
+			super("stop_following", "Stop following the player immediately.", objectSchema());
+		}
+
+		@Override
+		public SkillResult apply(SimAgent agent, JsonObject arguments, SkillContext context)
+		{
+			if (!context.isDirectSocial())
+			{
+				return SkillResult.rejected("Stopping follow requires a direct player request");
+			}
+			agent.stopFollowing();
+			return SkillResult.accepted("Stopped following player");
 		}
 	}
 
@@ -166,7 +243,15 @@ public class AgentSkillRegistry
 		public SkillResult apply(SimAgent agent, JsonObject arguments, SkillContext context)
 		{
 			int seconds = clamp(integer(arguments, "duration_seconds", 20), 5, 120);
-			agent.enqueue(SimAction.activity(ActivityType.IDLE, agent.getLocation(), secondsToTicks(seconds)), context.getQueueLimit());
+			SimAction action = SimAction.activity(ActivityType.IDLE, agent.getLocation(), secondsToTicks(seconds));
+			if (context.isDirectSocial())
+			{
+				agent.enqueueFirst(action, context.getQueueLimit());
+			}
+			else
+			{
+				agent.enqueue(action, context.getQueueLimit());
+			}
 			return SkillResult.accepted("Queued idle for " + seconds + " seconds");
 		}
 	}
@@ -203,7 +288,7 @@ public class AgentSkillRegistry
 		@Override
 		public SkillResult apply(SimAgent agent, JsonObject arguments, SkillContext context)
 		{
-			String message = cleanText(string(arguments, "message"), 120);
+			String message = cleanText(string(arguments, "message"), 80);
 			if (message.isEmpty())
 			{
 				return SkillResult.rejected("Message is empty");
@@ -263,11 +348,15 @@ public class AgentSkillRegistry
 		return schema(properties, required ? list("destination") : Collections.emptyList());
 	}
 
-	private static JsonObject activityParameters()
+	private static JsonObject activityParameters(ActivityType activity)
 	{
 		JsonObject properties = new JsonObject();
 		properties.add("destination", enumProperty(locationNames()));
 		properties.add("duration_seconds", integerProperty(10, 180));
+		if (activity == ActivityType.FISH)
+		{
+			properties.add("fishing_method", enumProperty(list("NET", "ROD")));
+		}
 		return schema(properties, list("destination", "duration_seconds"));
 	}
 
@@ -288,7 +377,7 @@ public class AgentSkillRegistry
 	private static JsonObject speakParameters()
 	{
 		JsonObject properties = new JsonObject();
-		properties.add("message", stringProperty(120));
+		properties.add("message", stringProperty(80));
 		properties.add("target", stringProperty(24));
 		return schema(properties, list("message"));
 	}
@@ -365,6 +454,19 @@ public class AgentSkillRegistry
 		catch (IllegalArgumentException ex)
 		{
 			return null;
+		}
+	}
+
+	private static FishingMethod parseFishingMethod(JsonObject arguments)
+	{
+		try
+		{
+			String value = string(arguments, "fishing_method");
+			return value.isEmpty() ? FishingMethod.NET : FishingMethod.valueOf(value.toUpperCase(Locale.ROOT));
+		}
+		catch (IllegalArgumentException ex)
+		{
+			return FishingMethod.NET;
 		}
 	}
 

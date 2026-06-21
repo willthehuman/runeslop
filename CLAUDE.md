@@ -52,7 +52,7 @@ the model router and puppets.
   ticks/sec. `enqueueFirst` can interrupt the current action (e.g. for speech).
 - `DraynorMap`/`DraynorLocation` define authored named destinations and pathing;
   `ActivityType` enumerates what agents do (BANK_STAND, WOODCUT, FISH, IDLE, NAVIGATE,
-  EMOTE, SPEAK). `CuratedCast` is the built-in default roster; `CastState`/`AgentRecord`
+  FOLLOW, EMOTE, SPEAK). `CuratedCast` is the built-in default roster; `CastState`/`AgentRecord`
   /`AgentProfile`/`AgentMemory` are the serialized persistent state.
 
 **`agent/` — turns model output into queued actions.**
@@ -63,7 +63,8 @@ the model router and puppets.
   deterministic behavior on failure/empty output. Responses are applied back on the
   client thread via `clientThread.invoke`.
 - `AgentSkillRegistry` is the tool surface exposed to the LLM: each `AgentSkill`
-  (observe, navigate, bank_stand, woodcut, fish, idle, emote, speak, remember) emits a
+  (observe, navigate, bank_stand, woodcut, fish, follow_player, stop_following, idle,
+  emote, speak, remember) emits a
   JSON tool schema and validates/clamps arguments before enqueuing a `SimAction`. **This
   is the trust boundary** — model output is never applied directly; it must go through a
   registered skill that bounds it.
@@ -76,9 +77,9 @@ chat-completions request (works for both Ollama `/api/chat` and OpenRouter) and 
 per AGENTS.md; `cancelAll()` cancels in-flight calls on teardown.
 
 **`render/` — client-thread only.** `PuppetManager` maps each agent UUID to a
-`RuneLiteObject`, lazily builds/caches NPC models per `AppearancePreset`, interpolates
+`RuneLiteObject`, lazily builds/caches base and tool-bearing activity models, interpolates
 position between game ticks on `ClientTick`, and drives animations. `RuneSlopOverlay`
-draws overhead chat/names and minimap dots.
+draws stacked native-style overhead chat and minimap dots.
 
 **`persistence/`** — `CastRepository` debounce-saves `CastState` to
 `.runelite/runeslop/cast-v1.json` on a single daemon scheduler with atomic-move writes;

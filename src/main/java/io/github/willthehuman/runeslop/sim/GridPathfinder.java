@@ -12,8 +12,8 @@ import net.runelite.api.coords.WorldPoint;
 
 /**
  * Collision-aware A* over a {@link CollisionMap}. Routes puppets around water, walls and objects
- * instead of straight-lining through them. When the goal is unreachable or the scene is not
- * loaded it falls back to a straight line, so navigation degrades but never breaks.
+ * instead of straight-lining through them. Unavailable and unreachable routes are reported to
+ * the caller so a puppet never crosses blocked terrain as a fallback.
  */
 public class GridPathfinder implements Pathfinder
 {
@@ -33,22 +33,8 @@ public class GridPathfinder implements Pathfinder
 	@Override
 	public List<WorldPoint> path(WorldPoint from, WorldPoint to)
 	{
-		if (from == null || to == null || from.equals(to))
-		{
-			return Collections.emptyList();
-		}
-		if (from.getPlane() != to.getPlane())
-		{
-			return straightLine(from, to);
-		}
-		int plane = from.getPlane();
-		WorldPoint goal = snapToWalkable(to, plane);
-		if (goal == null || goal.equals(from))
-		{
-			return goal != null && goal.equals(from) ? Collections.emptyList() : straightLine(from, to);
-		}
-		List<WorldPoint> path = astar(from, goal, plane);
-		return path != null ? path : straightLine(from, to);
+		PathResult result = findPathNear(from, to);
+		return result.isFound() ? result.getPath() : Collections.emptyList();
 	}
 
 	@Override
@@ -67,6 +53,27 @@ public class GridPathfinder implements Pathfinder
 		{
 			return PathResult.unreachable();
 		}
+		return routeTo(from, to);
+	}
+
+	@Override
+	public PathResult findPathNear(WorldPoint from, WorldPoint to)
+	{
+		if (from == null || to == null || from.getPlane() != to.getPlane())
+		{
+			return PathResult.unavailable();
+		}
+		if (collision.flagsAt(from) == CollisionMap.OUT_OF_BOUNDS
+			|| collision.flagsAt(to) == CollisionMap.OUT_OF_BOUNDS)
+		{
+			return PathResult.unavailable();
+		}
+		WorldPoint goal = snapToWalkable(to, from.getPlane());
+		return goal == null ? PathResult.unreachable() : routeTo(from, goal);
+	}
+
+	private PathResult routeTo(WorldPoint from, WorldPoint to)
+	{
 		if (from.equals(to))
 		{
 			return PathResult.found(Collections.emptyList());
@@ -292,20 +299,6 @@ public class GridPathfinder implements Pathfinder
 	private static boolean clear(int flags, int mask)
 	{
 		return (flags & mask) == 0;
-	}
-
-	private static List<WorldPoint> straightLine(WorldPoint from, WorldPoint to)
-	{
-		List<WorldPoint> tiles = new ArrayList<>();
-		WorldPoint cursor = from;
-		while (!cursor.equals(to))
-		{
-			int dx = Integer.compare(to.getX(), cursor.getX());
-			int dy = Integer.compare(to.getY(), cursor.getY());
-			cursor = new WorldPoint(cursor.getX() + dx, cursor.getY() + dy, to.getPlane());
-			tiles.add(cursor);
-		}
-		return tiles;
 	}
 
 	private static int heuristic(int x, int y, int gx, int gy)

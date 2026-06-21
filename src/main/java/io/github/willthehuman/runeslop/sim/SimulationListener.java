@@ -6,7 +6,7 @@ public interface SimulationListener
 
 	void onRoutineNeeded(SimAgent agent);
 
-	void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage);
+	void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage, boolean directRequest);
 
 	SocialRequestStatus onAmbientTurnNeeded(ConversationTurnRequest request);
 }

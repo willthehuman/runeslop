@@ -53,6 +53,54 @@ public class SimulationEngineTest
 	}
 
 	@Test
+	public void namedCommandsRouteOnlyToTheNamedAgent()
+	{
+		RecordingListener listener = new RecordingListener();
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20, 13L);
+		engine.load(CuratedCast.create(), 12);
+
+		engine.handleLocalChat("BaitTaken follow me", new WorldPoint(3086, 3228, 0),
+			12, 2.0, 0, 10_000L);
+
+		assertEquals(1, listener.social.size());
+		assertEquals("BaitTaken", listener.social.get(0).getProfile().getName());
+		assertTrue(listener.directSocial.get(0));
+	}
+
+	@Test
+	public void explicitStopAlwaysStopsFallbackFollowing()
+	{
+		SimulationEngine engine = new SimulationEngine(new RecordingListener(), () -> 8, () -> 6, () -> 20, 17L);
+		engine.load(CuratedCast.create(), 1);
+		SimAgent agent = engine.getAgents().get(0);
+		agent.enqueueFirst(SimAction.follow(200), 8);
+		assertTrue(agent.isFollowing());
+
+		engine.addFallbackReply(agent, agent.getProfile().getName() + " stop following", true);
+
+		assertFalse(agent.isFollowing());
+	}
+
+	@Test
+	public void fallbackAgentsIndependentlyAcceptOrRefuseCommands()
+	{
+		SimulationEngine engine = new SimulationEngine(new RecordingListener(), () -> 8, () -> 6, () -> 20, 19L);
+		engine.load(CuratedCast.create(), 12);
+		int accepted = 0;
+		for (SimAgent agent : engine.getAgents())
+		{
+			engine.addFallbackReply(agent, agent.getProfile().getName() + " follow me", true);
+			if (agent.isFollowing())
+			{
+				accepted++;
+			}
+		}
+
+		assertTrue(accepted > 0);
+		assertTrue(accepted < engine.getAgents().size());
+	}
+
+	@Test
 	public void stripsTagsAndBoundsChat()
 	{
 		assertEquals("hello", SimulationEngine.sanitizeChat("<col=ff0000>hello</col>"));
@@ -150,6 +198,7 @@ public class SimulationEngineTest
 	private static final class RecordingListener implements SimulationListener
 	{
 		private final List<SimAgent> social = new ArrayList<>();
+		private final List<Boolean> directSocial = new ArrayList<>();
 		private final List<ConversationTurnRequest> ambient = new ArrayList<>();
 		private final List<String> speech = new ArrayList<>();
 		private SocialRequestStatus ambientStatus = SocialRequestStatus.UNAVAILABLE;
@@ -166,9 +215,10 @@ public class SimulationEngineTest
 		}
 
 		@Override
-		public void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage)
+		public void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage, boolean directRequest)
 		{
 			social.add(agent);
+			directSocial.add(directRequest);
 		}
 
 		@Override

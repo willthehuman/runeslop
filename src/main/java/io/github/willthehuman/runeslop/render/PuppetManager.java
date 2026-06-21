@@ -3,12 +3,15 @@ package io.github.willthehuman.runeslop.render;
 import io.github.willthehuman.runeslop.sim.ActivityType;
 import io.github.willthehuman.runeslop.sim.AppearancePreset;
 import io.github.willthehuman.runeslop.sim.DraynorLocation;
+import io.github.willthehuman.runeslop.sim.FishingMethod;
 import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
-import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
@@ -30,7 +33,9 @@ public class PuppetManager
 
 	private final Client client;
 	private final Map<UUID, Puppet> puppets = new HashMap<>();
-	private final Map<AppearancePreset, Model> models = new EnumMap<>(AppearancePreset.class);
+	private final Map<Integer, Model> models = new HashMap<>();
+	private final Set<Integer> failedModels = new HashSet<>();
+	private final Set<Long> failedAnimations = new HashSet<>();
 
 	@Inject
 	public PuppetManager(Client client)
@@ -40,10 +45,12 @@ public class PuppetManager
 
 	public void activate(List<SimAgent> agents)
 	{
+		Set<UUID> visible = visibleAgentIds(agents);
 		for (SimAgent agent : agents)
 		{
 			Puppet puppet = puppets.computeIfAbsent(agent.getProfile().getId(), ignored -> create(agent));
-			if (puppet != null && puppet.modelReady && !puppet.object.isActive())
+			if (puppet != null && visible.contains(agent.getProfile().getId())
+				&& puppet.modelReady && !puppet.object.isActive())
 			{
 				puppet.object.setActive(true);
 			}
@@ -52,6 +59,7 @@ public class PuppetManager
 
 	public void onGameTick(List<SimAgent> agents)
 	{
+		Set<UUID> visible = visibleAgentIds(agents);
 		for (SimAgent agent : agents)
 		{
 			Puppet puppet = puppets.get(agent.getProfile().getId());
@@ -67,16 +75,44 @@ public class PuppetManager
 			{
 				continue;
 			}
-
-			if (!puppet.modelReady)
+			if (!visible.contains(agent.getProfile().getId()))
 			{
-				Model model = model(agent.getProfile().getAppearance());
-				if (model != null)
+				if (puppet.object.isActive())
 				{
-					puppet.object.setModel(model);
-					puppet.modelReady = true;
-					puppet.object.setActive(true);
+					puppet.object.setActive(false);
 				}
+				puppet.source = agent.getPosition();
+				puppet.target = agent.getPosition();
+				puppet.moveStartCycle = client.getGameCycle();
+				continue;
+			}
+
+			int desiredNpcId = modelNpcId(agent);
+			Model desiredModel = model(desiredNpcId);
+			if (desiredModel == null && desiredNpcId != baseNpcId(agent))
+			{
+				if (failedModels.add(desiredNpcId))
+				{
+					log.debug("Unable to load skilling puppet model {}; using base appearance", desiredNpcId);
+				}
+				desiredNpcId = baseNpcId(agent);
+				desiredModel = model(desiredNpcId);
+			}
+			if (desiredModel == null && desiredNpcId != NpcID.MAN)
+			{
+				desiredNpcId = NpcID.MAN;
+				desiredModel = model(desiredNpcId);
+			}
+			if (desiredModel != null && (!puppet.modelReady || puppet.modelNpcId != desiredNpcId))
+			{
+				puppet.object.setModel(desiredModel);
+				puppet.modelNpcId = desiredNpcId;
+				puppet.modelReady = true;
+				puppet.animationId = Integer.MIN_VALUE;
+			}
+			if (puppet.modelReady && !puppet.object.isActive())
+			{
+				puppet.object.setActive(true);
 			}
 
 			WorldPoint next = agent.getPosition();
@@ -97,7 +133,7 @@ public class PuppetManager
 					puppet.object.setOrientation(orientation(next, facing));
 				}
 			}
-			setAnimation(puppet, agent.getCurrentAction());
+			setAnimation(puppet, agent);
 		}
 		onClientTick();
 	}
@@ -136,6 +172,8 @@ public class PuppetManager
 		}
 		puppets.clear();
 		models.clear();
+		failedModels.clear();
+		failedAnimations.clear();
 	}
 
 	private Puppet create(SimAgent agent)
@@ -150,7 +188,18 @@ public class PuppetManager
 			return null;
 		}
 		RuneLiteObject object = client.createRuneLiteObject();
-		Model model = model(agent.getProfile().getAppearance());
+		int modelNpcId = modelNpcId(agent);
+		Model model = model(modelNpcId);
+		if (model == null && modelNpcId != baseNpcId(agent))
+		{
+			modelNpcId = baseNpcId(agent);
+			model = model(modelNpcId);
+		}
+		if (model == null && modelNpcId != NpcID.MAN)
+		{
+			modelNpcId = NpcID.MAN;
+			model = model(modelNpcId);
+		}
 		if (model != null)
 		{
 			object.setModel(model);
@@ -159,37 +208,20 @@ public class PuppetManager
 		object.setOrientation(0);
 		object.setRadius(60);
 		object.setDrawFrontTilesFirst(true);
-		Puppet puppet = new Puppet(object, agent.getPosition(), client.getGameCycle(), model != null);
-		if (model != null)
-		{
-			object.setActive(true);
-		}
-		return puppet;
+		return new Puppet(object, agent.getPosition(), client.getGameCycle(), model != null, modelNpcId);
 	}
 
-	private Model model(AppearancePreset preset)
+	private Model model(int npcId)
 	{
-		if (preset == null)
-		{
-			// Defensive: a stale-save agent can have a null appearance; never NPE or cache a null key.
-			return buildNpcModel(NpcID.MAN);
-		}
-		Model cached = models.get(preset);
+		Model cached = models.get(npcId);
 		if (cached != null)
 		{
 			return cached;
 		}
-		Model built = buildNpcModel(preset.getNpcId());
-		if (built == null)
-		{
-			// Guarantee a visible puppet: some armoured NPCs expose no direct models, so fall
-			// back to a plain villager. Never fall back to a live actor's model (that aliases
-			// shared render buffers and makes puppets flicker into other entities).
-			built = buildNpcModel(NpcID.MAN);
-		}
+		Model built = buildNpcModel(npcId);
 		if (built != null)
 		{
-			models.put(preset, built);
+			models.put(npcId, built);
 		}
 		return built;
 	}
@@ -250,10 +282,11 @@ public class PuppetManager
 		}
 	}
 
-	private void setAnimation(Puppet puppet, SimAction action)
+	private void setAnimation(Puppet puppet, SimAgent agent)
 	{
-		int animation = animationFor(action);
-		if (animation == puppet.animationId || !puppet.modelReady)
+		int animation = animationFor(agent);
+		long key = ((long) puppet.modelNpcId << 32) ^ (animation & 0xFFFFFFFFL);
+		if (animation == puppet.animationId || !puppet.modelReady || failedAnimations.contains(key))
 		{
 			return;
 		}
@@ -267,13 +300,15 @@ public class PuppetManager
 		catch (RuntimeException ex)
 		{
 			log.debug("Puppet animation {} was incompatible with its model", animation, ex);
+			failedAnimations.add(key);
 			puppet.object.setAnimationController(null);
-			puppet.animationId = -1;
+			puppet.animationId = animation;
 		}
 	}
 
-	private static int animationFor(SimAction action)
+	static int animationFor(SimAgent agent)
 	{
+		SimAction action = agent.getCurrentAction();
 		if (action == null)
 		{
 			return AnimationID.HUMAN_READY;
@@ -282,13 +317,19 @@ public class PuppetManager
 		{
 			return AnimationID.HUMAN_WALK_F;
 		}
+		if (action.getType() == ActivityType.FOLLOW)
+		{
+			return agent.getPosition().equals(agent.getPreviousPosition())
+				? AnimationID.HUMAN_READY : AnimationID.HUMAN_WALK_F;
+		}
 		if (action.getType() == ActivityType.WOODCUT)
 		{
-			return AnimationID.HUMAN_WOODCUTTING_BRONZE_AXE;
+			return AnimationID.MISC_HUMAN_WOODCUTTING_STEEL_AXE;
 		}
 		if (action.getType() == ActivityType.FISH)
 		{
-			return AnimationID.HUMAN_FISH_ONSPOT;
+			return action.getFishingMethod() == FishingMethod.ROD
+				? AnimationID.HUMAN_FISHING_CASTING_NPC : AnimationID.MISC_FISH_ONSPOT;
 		}
 		if (action.getType() == ActivityType.EMOTE)
 		{
@@ -301,6 +342,48 @@ public class PuppetManager
 			if ("NO".equals(emote)) return AnimationID.EMOTE_NO;
 		}
 		return AnimationID.HUMAN_READY;
+	}
+
+	static int modelNpcId(SimAgent agent)
+	{
+		SimAction action = agent.getCurrentAction();
+		if (action != null && action.getType() == ActivityType.WOODCUT)
+		{
+			return NpcID.MISC_LUMBERJACK;
+		}
+		if (action != null && action.getType() == ActivityType.FISH)
+		{
+			return action.getFishingMethod() == FishingMethod.ROD
+				? NpcID.AIDE_TUTOR_FISHING : NpcID.MISC_FISHERMAN;
+		}
+		return baseNpcId(agent);
+	}
+
+	private static int baseNpcId(SimAgent agent)
+	{
+		AppearancePreset preset = agent.getProfile().getAppearance();
+		return preset == null ? NpcID.MAN : preset.getNpcId();
+	}
+
+	static Set<UUID> visibleAgentIds(List<SimAgent> agents)
+	{
+		Map<WorldPoint, UUID> firstByTile = new LinkedHashMap<>();
+		for (SimAgent agent : agents)
+		{
+			firstByTile.putIfAbsent(agent.getPosition(), agent.getProfile().getId());
+		}
+		return new HashSet<>(firstByTile.values());
+	}
+
+	public LocalPoint getLocalLocation(SimAgent agent)
+	{
+		Puppet puppet = agent == null ? null : puppets.get(agent.getProfile().getId());
+		if (puppet != null && puppet.object.isActive())
+		{
+			return puppet.object.getLocation();
+		}
+		return client.getTopLevelWorldView() == null || agent == null ? null
+			: LocalPoint.fromWorld(client.getTopLevelWorldView(), agent.getPosition());
 	}
 
 	private static WorldPoint facingFor(SimAgent agent)
@@ -339,14 +422,16 @@ public class PuppetManager
 		private int moveStartCycle;
 		private int animationId = Integer.MIN_VALUE;
 		private boolean modelReady;
+		private int modelNpcId;
 
-		private Puppet(RuneLiteObject object, WorldPoint point, int moveStartCycle, boolean modelReady)
+		private Puppet(RuneLiteObject object, WorldPoint point, int moveStartCycle, boolean modelReady, int modelNpcId)
 		{
 			this.object = object;
 			this.source = point;
 			this.target = point;
 			this.moveStartCycle = moveStartCycle;
 			this.modelReady = modelReady;
+			this.modelNpcId = modelNpcId;
 		}
 	}
 }

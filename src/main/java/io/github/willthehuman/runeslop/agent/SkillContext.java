@@ -8,19 +8,27 @@ public class SkillContext
 	private final int queueLimit;
 	private final String forcedSpeechTarget;
 	private final long conversationId;
+	private final boolean directSocial;
 	private boolean speechQueued;
 
 	public SkillContext(SimulationEngine engine, int queueLimit)
 	{
-		this(engine, queueLimit, null, 0);
+		this(engine, queueLimit, null, 0, false);
 	}
 
 	public SkillContext(SimulationEngine engine, int queueLimit, String forcedSpeechTarget, long conversationId)
+	{
+		this(engine, queueLimit, forcedSpeechTarget, conversationId, false);
+	}
+
+	public SkillContext(SimulationEngine engine, int queueLimit, String forcedSpeechTarget, long conversationId,
+		boolean directSocial)
 	{
 		this.engine = engine;
 		this.queueLimit = queueLimit;
 		this.forcedSpeechTarget = forcedSpeechTarget;
 		this.conversationId = conversationId;
+		this.directSocial = directSocial;
 	}
 
 	public SimulationEngine getEngine()
@@ -41,6 +49,11 @@ public class SkillContext
 	public long getConversationId()
 	{
 		return conversationId;
+	}
+
+	public boolean isDirectSocial()
+	{
+		return directSocial;
 	}
 
 	public boolean markSpeechQueued()

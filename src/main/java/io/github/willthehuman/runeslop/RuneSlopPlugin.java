@@ -152,6 +152,8 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 			return;
 		}
 		engine.setWorldSnapshot(config.liveWorldContext() ? captureWorldSnapshot() : WorldSnapshot.empty());
+		Player localPlayer = client.getLocalPlayer();
+		engine.setLocalPlayerPosition(localPlayer == null ? null : localPlayer.getWorldLocation());
 		engine.tick();
 		puppetManager.onGameTick(engine.getAgents());
 	}
@@ -365,11 +367,11 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 	}
 
 	@Override
-	public void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage)
+	public void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage, boolean directRequest)
 	{
 		if (populationVisible && modelRouter != null)
 		{
-			modelRouter.requestSocial(agent, sanitizedPlayerMessage);
+			modelRouter.requestSocial(agent, sanitizedPlayerMessage, directRequest);
 		}
 	}
 

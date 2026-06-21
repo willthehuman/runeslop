@@ -16,6 +16,13 @@ The default Ollama endpoint is `http://127.0.0.1:11434`. RuneSlop never starts,
 installs, or downloads a model. Install Ollama and pull a tool-capable model
 yourself, then enter its model name in the plugin settings.
 
+## Talking to the cast
+
+Nearby puppets may react to public chat. Address a puppet by its full name when
+asking it to act, for example `BaitTaken, follow me` or `AxeQuestion, go woodcut`.
+The puppet may accept or refuse according to its personality. Following is local
+and temporary, and `Name, stop following` always stops it.
+
 ## Development
 
 The project targets Java 11. Run the tests with:

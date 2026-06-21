@@ -10,6 +10,7 @@ public class SimAction
 	private String text;
 	private String target;
 	private long conversationId;
+	private FishingMethod fishingMethod;
 
 	public SimAction()
 	{
@@ -34,6 +35,18 @@ public class SimAction
 	public static SimAction activity(ActivityType type, DraynorLocation location, int durationTicks)
 	{
 		return new SimAction(type, location, durationTicks, null, null, 0);
+	}
+
+	public static SimAction fish(DraynorLocation location, int durationTicks, FishingMethod method)
+	{
+		SimAction action = activity(ActivityType.FISH, location, durationTicks);
+		action.fishingMethod = method == null ? FishingMethod.NET : method;
+		return action;
+	}
+
+	public static SimAction follow(int durationTicks)
+	{
+		return new SimAction(ActivityType.FOLLOW, null, Math.max(1, durationTicks), null, "player", 0);
 	}
 
 	public static SimAction speak(String text, String target)
@@ -83,6 +96,13 @@ public class SimAction
 	public long getConversationId()
 	{
 		return conversationId;
+	}
+
+	public FishingMethod getFishingMethod()
+	{
+		return type == ActivityType.FISH
+			? fishingMethod == null ? FishingMethod.NET : fishingMethod
+			: null;
 	}
 
 	public boolean isConversationAction()

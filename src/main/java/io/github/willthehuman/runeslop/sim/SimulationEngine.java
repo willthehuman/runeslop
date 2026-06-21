@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.function.IntSupplier;
+import java.util.regex.Pattern;
 import net.runelite.api.coords.WorldPoint;
 
 public class SimulationEngine
@@ -24,6 +25,7 @@ public class SimulationEngine
 	private Pathfinder pathfinder;
 	private ResourceLocator resourceLocator;
 	private volatile WorldSnapshot worldSnapshot = WorldSnapshot.empty();
+	private WorldPoint localPlayerPosition;
 	private long tickCount;
 	private long nextAmbientTick = 100;
 	private long nextConversationId = 1;
@@ -96,6 +98,11 @@ public class SimulationEngine
 		return worldSnapshot;
 	}
 
+	public void setLocalPlayerPosition(WorldPoint localPlayerPosition)
+	{
+		this.localPlayerPosition = localPlayerPosition;
+	}
+
 	public List<SimAgent> getAgents()
 	{
 		return Collections.unmodifiableList(agents);
@@ -120,7 +127,7 @@ public class SimulationEngine
 				addFallbackPlan(agent);
 			}
 
-			agent.tick();
+			agent.tick(localPlayerPosition);
 			SimAction started = agent.consumeStartedAction();
 			if (started != null && started.getType() == ActivityType.SPEAK)
 			{
@@ -169,7 +176,7 @@ public class SimulationEngine
 				int distance = first.getPosition().distanceTo2D(second.getPosition());
 				if (distance <= socialRadius.getAsInt() && sociallyAvailable(second, now, cooldown))
 				{
-					pairs.add(new AgentPair(first, second, distance));
+					pairs.add(new AgentPair(first, second, conversationRank(first, second, distance)));
 				}
 			}
 		}
@@ -177,7 +184,7 @@ public class SimulationEngine
 		{
 			return;
 		}
-		pairs.sort(Comparator.comparingInt(AgentPair::getDistance));
+		pairs.sort(Comparator.comparingInt(AgentPair::getRank));
 		int nearestCount = Math.min(3, pairs.size());
 		AgentPair pair = pairs.get(random.nextInt(nearestCount));
 		SimAgent speaker = random.nextBoolean() ? pair.first : pair.second;
@@ -196,8 +203,36 @@ public class SimulationEngine
 			return;
 		}
 
-		List<ScoredAgent> eligible = new ArrayList<>();
 		String lower = sanitized.toLowerCase(Locale.ROOT);
+		CommandType command = commandType(lower);
+		if (command != CommandType.NONE)
+		{
+			boolean routed = false;
+			for (SimAgent agent : agents)
+			{
+				if (!mentionsAgent(lower, agent) || agent.getPosition().distanceTo2D(player) > radius)
+				{
+					continue;
+				}
+				routed = true;
+				if (isConversationParticipant(agent))
+				{
+					cancelConversation();
+				}
+				if (command == CommandType.STOP_FOLLOWING)
+				{
+					agent.stopFollowing();
+				}
+				agent.setLastSocialAt(now);
+				listener.onSocialNeeded(agent, sanitized, true);
+			}
+			if (routed)
+			{
+				return;
+			}
+		}
+
+		List<ScoredAgent> eligible = new ArrayList<>();
 		for (SimAgent agent : agents)
 		{
 			if (agent.isSocialInFlight() || isConversationParticipant(agent)
@@ -229,7 +264,7 @@ public class SimulationEngine
 		{
 			SimAgent agent = eligible.get(i).agent;
 			agent.setLastSocialAt(now);
-			listener.onSocialNeeded(agent, sanitized);
+			listener.onSocialNeeded(agent, sanitized, false);
 		}
 	}
 
@@ -341,30 +376,212 @@ public class SimulationEngine
 
 	public void addFallbackReply(SimAgent agent, String message)
 	{
+		addFallbackReply(agent, message, false);
+	}
+
+	public void addFallbackReply(SimAgent agent, String message, boolean directRequest)
+	{
 		String lower = message.toLowerCase(Locale.ROOT);
+		CommandType command = directRequest ? commandType(lower) : CommandType.NONE;
+		if (command != CommandType.NONE)
+		{
+			applyFallbackCommand(agent, message, command);
+			return;
+		}
 		String reply;
 		if (lower.contains("hi") || lower.contains("hello") || lower.contains("hey"))
 		{
-			String[] greetings = {"hey", "yo", "hello there", "sup"};
+			String[] greetings = {"hey", "yo", "hiya", "sup"};
 			reply = greetings[Math.floorMod(agent.getProfile().getName().hashCode(), greetings.length)];
 		}
 		else
 		{
-			reply = "fair enough";
+			String[] neutral = {"fair", "true tbh", "yeah fair", "lol"};
+			reply = neutral[Math.floorMod(agent.getProfile().getName().hashCode() + message.hashCode(), neutral.length)];
 		}
 		agent.enqueueFirst(SimAction.speak(reply, "player"), queueLimit.getAsInt());
 	}
 
+	private void applyFallbackCommand(SimAgent agent, String message, CommandType command)
+	{
+		if (command == CommandType.STOP_FOLLOWING)
+		{
+			agent.stopFollowing();
+			agent.enqueueFirst(SimAction.speak("ok", "player"), queueLimit.getAsInt());
+			return;
+		}
+
+		if (!acceptsCommand(agent, message, command))
+		{
+			String[] refusals = {"nah im good", "maybe later", "busy rn", "not feeling it"};
+			String refusal = refusals[Math.floorMod(agent.getProfile().getName().hashCode() + message.hashCode(), refusals.length)];
+			agent.enqueueFirst(SimAction.speak(refusal, "player"), queueLimit.getAsInt());
+			return;
+		}
+
+		switch (command)
+		{
+			case FOLLOW:
+				agent.enqueueFirst(SimAction.follow(200), queueLimit.getAsInt());
+				break;
+			case FISH:
+				queueFallbackActivity(agent, ActivityType.FISH, nearestLocation(agent, ActivityType.FISH));
+				break;
+			case WOODCUT:
+				queueFallbackActivity(agent, ActivityType.WOODCUT, nearestLocation(agent, ActivityType.WOODCUT));
+				break;
+			case BANK_STAND:
+				queueFallbackActivity(agent, ActivityType.BANK_STAND, nearestLocation(agent, ActivityType.BANK_STAND));
+				break;
+			case IDLE:
+				agent.enqueueFirst(SimAction.activity(ActivityType.IDLE, agent.getLocation(), 50), queueLimit.getAsInt());
+				break;
+			case EMOTE:
+				agent.enqueueFirst(SimAction.emote("WAVE"), queueLimit.getAsInt());
+				break;
+			case GENERAL:
+				ActivityType[] choices = {ActivityType.FISH, ActivityType.WOODCUT, ActivityType.BANK_STAND, ActivityType.IDLE};
+				ActivityType choice = choices[Math.floorMod(agent.getProfile().getName().hashCode() + message.hashCode(), choices.length)];
+				if (choice == ActivityType.IDLE)
+				{
+					agent.enqueueFirst(SimAction.activity(ActivityType.IDLE, agent.getLocation(), 50), queueLimit.getAsInt());
+				}
+				else
+				{
+					queueFallbackActivity(agent, choice, nearestLocation(agent, choice));
+				}
+				break;
+			default:
+				break;
+		}
+		String[] acknowledgements = {"sure", "alright", "ye ok", "omw"};
+		String reply = acknowledgements[Math.floorMod(agent.getProfile().getName().hashCode(), acknowledgements.length)];
+		agent.enqueueFirst(SimAction.speak(reply, "player"), queueLimit.getAsInt());
+	}
+
+	private void queueFallbackActivity(SimAgent agent, ActivityType activity, DraynorLocation destination)
+	{
+		SimAction action = activity == ActivityType.FISH
+			? SimAction.fish(destination, 100,
+				(agent.getProfile().getId().getLeastSignificantBits() & 1L) == 0 ? FishingMethod.NET : FishingMethod.ROD)
+			: SimAction.activity(activity, destination, 100);
+		agent.enqueueFirst(action, queueLimit.getAsInt());
+		if (agent.getLocation() != destination)
+		{
+			agent.enqueueFirst(SimAction.navigate(destination), queueLimit.getAsInt());
+		}
+	}
+
+	private DraynorLocation nearestLocation(SimAgent agent, ActivityType activity)
+	{
+		DraynorLocation best = null;
+		int bestDistance = Integer.MAX_VALUE;
+		for (DraynorLocation location : DraynorLocation.values())
+		{
+			if (!location.supports(activity) || location.resourceActivity() != activity)
+			{
+				continue;
+			}
+			int distance = agent.getPosition().distanceTo2D(location.getPoint());
+			if (distance < bestDistance)
+			{
+				best = location;
+				bestDistance = distance;
+			}
+		}
+		return best == null ? agent.getLocation() : best;
+	}
+
+	private static boolean acceptsCommand(SimAgent agent, String message, CommandType command)
+	{
+		double relationship = Math.min(.15,
+			agent.getRecord().getRelationships().getOrDefault("player", 0) * .015);
+		double chance = .18 + agent.getProfile().getSociability() * .28
+			+ agent.getProfile().getCuriosity() * .22 + agent.getProfile().getPatience() * .12 + relationship;
+		if (command == CommandType.FOLLOW)
+		{
+			chance += agent.getProfile().getSociability() * .08;
+		}
+		long seed = agent.getProfile().getId().getMostSignificantBits()
+			^ agent.getProfile().getId().getLeastSignificantBits() ^ message.toLowerCase(Locale.ROOT).hashCode();
+		return new Random(seed).nextDouble() < Math.min(.92, chance);
+	}
+
+	private static boolean mentionsAgent(String lowerMessage, SimAgent agent)
+	{
+		String name = agent.getProfile().getName().toLowerCase(Locale.ROOT);
+		return Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(name) + "(?![a-z0-9_])")
+			.matcher(lowerMessage).find();
+	}
+
+	private static CommandType commandType(String lowerMessage)
+	{
+		if (lowerMessage.matches(".*\\b(stop following|stop follow|don't follow|dont follow)\\b.*"))
+		{
+			return CommandType.STOP_FOLLOWING;
+		}
+		if (lowerMessage.matches(".*\\b(follow me|come with me|come along)\\b.*"))
+		{
+			return CommandType.FOLLOW;
+		}
+		if (lowerMessage.matches(".*\\b(go fish|start fishing|do some fishing|fish with me)\\b.*"))
+		{
+			return CommandType.FISH;
+		}
+		if (lowerMessage.matches(".*\\b(go woodcut|start woodcutting|chop (a |the )?(tree|willow)|cut (a |the )?(tree|willow))\\b.*"))
+		{
+			return CommandType.WOODCUT;
+		}
+		if (lowerMessage.matches(".*\\b(bank stand|go to the bank|go bank)\\b.*"))
+		{
+			return CommandType.BANK_STAND;
+		}
+		if (lowerMessage.matches(".*\\b(wait here|stay here|go idle|do nothing)\\b.*"))
+		{
+			return CommandType.IDLE;
+		}
+		if (lowerMessage.matches(".*\\b(wave|dance|do an emote)\\b.*"))
+		{
+			return CommandType.EMOTE;
+		}
+		if (lowerMessage.matches(".*\\b(do something|choose something to do|go somewhere)\\b.*"))
+		{
+			return CommandType.GENERAL;
+		}
+		return CommandType.NONE;
+	}
+
 	public void addFallbackAmbient(SimAgent speaker, SimAgent listener)
 	{
-		String[] lines = {
-			listener.getProfile().getName() + ", busy day?",
-			"reckon the willows know we're here?",
-			"bank standing is a skill, actually",
-			listener.getProfile().getName() + ", any luck?"
-		};
+		ActivityType activity = speaker.getCurrentAction() == null ? ActivityType.IDLE
+			: speaker.getCurrentAction().getType();
+		String[] lines = activity == ActivityType.FISH
+			? new String[]{"any luck?", "just shrimp again", "this spot's slow", "got any bait?"}
+			: activity == ActivityType.WOODCUT
+				? new String[]{"willows are packed", "wc lvl?", "this tree's taking ages", "nice axe"}
+				: activity == ActivityType.BANK_STAND
+					? new String[]{"just bankstanding?", "what are you training", "busy world today", "afk?"}
+					: new String[]{"you questing?", "what you up to", "nice day for draynor", "sup"};
 		int index = Math.floorMod(speaker.getProfile().getName().hashCode() + (int) tickCount, lines.length);
 		speaker.enqueueFirst(SimAction.speak(lines[index], listener.getProfile().getName()), queueLimit.getAsInt());
+	}
+
+	private static int conversationRank(SimAgent first, SimAgent second, int distance)
+	{
+		int rank = distance * 10;
+		if (first.getLocation() == second.getLocation())
+		{
+			rank -= 18;
+		}
+		ActivityType firstActivity = first.getCurrentAction() == null ? null : first.getCurrentAction().getType();
+		ActivityType secondActivity = second.getCurrentAction() == null ? null : second.getCurrentAction().getType();
+		if (firstActivity != null && firstActivity == secondActivity)
+		{
+			rank -= 8;
+		}
+		rank -= Math.min(10, first.getRecord().getRelationships()
+			.getOrDefault(second.getProfile().getName(), 0));
+		return rank;
 	}
 
 	public void remember(SimAgent agent, String fact)
@@ -385,7 +602,10 @@ public class SimulationEngine
 				agent.enqueue(SimAction.navigate(location), queueLimit.getAsInt());
 			}
 			int duration = 35 + random.nextInt(86);
-			agent.enqueue(SimAction.activity(activity, location, duration), queueLimit.getAsInt());
+			SimAction action = activity == ActivityType.FISH
+				? SimAction.fish(location, duration, random.nextBoolean() ? FishingMethod.NET : FishingMethod.ROD)
+				: SimAction.activity(activity, location, duration);
+			agent.enqueue(action, queueLimit.getAsInt());
 			planned += duration;
 		}
 	}
@@ -460,18 +680,18 @@ public class SimulationEngine
 	{
 		private final SimAgent first;
 		private final SimAgent second;
-		private final int distance;
+		private final int rank;
 
-		private AgentPair(SimAgent first, SimAgent second, int distance)
+		private AgentPair(SimAgent first, SimAgent second, int rank)
 		{
 			this.first = first;
 			this.second = second;
-			this.distance = distance;
+			this.rank = rank;
 		}
 
-		private int getDistance()
+		private int getRank()
 		{
-			return distance;
+			return rank;
 		}
 	}
 
@@ -495,5 +715,18 @@ public class SimulationEngine
 			this.replyDueTick = nowTick;
 			this.requestDeadlineTick = nowTick + 10;
 		}
+	}
+
+	private enum CommandType
+	{
+		NONE,
+		FOLLOW,
+		STOP_FOLLOWING,
+		FISH,
+		WOODCUT,
+		BANK_STAND,
+		IDLE,
+		EMOTE,
+		GENERAL
 	}
 }

@@ -7,6 +7,10 @@ import net.runelite.api.coords.WorldPoint;
 
 public class SimAgent
 {
+	private static final int FOLLOW_DISTANCE = 2;
+	private static final int FOLLOW_MAX_DISTANCE = 16;
+	private static final int FOLLOW_MAX_FAILURES = 3;
+
 	private final AgentRecord record;
 	private final Deque<SimAction> queue = new ArrayDeque<>();
 	private final Deque<WorldPoint> movement = new ArrayDeque<>();
@@ -24,6 +28,8 @@ public class SimAgent
 	private boolean routineInFlight;
 	private boolean socialInFlight;
 	private WorldPoint activityFacing;
+	private WorldPoint lastFollowTarget;
+	private int followFailures;
 
 	public SimAgent(AgentRecord record)
 	{
@@ -142,6 +148,11 @@ public class SimAgent
 
 	public boolean tick()
 	{
+		return tick(null);
+	}
+
+	public boolean tick(WorldPoint playerPosition)
+	{
 		previousPosition = position;
 		if (overheadTicks > 0 && --overheadTicks == 0)
 		{
@@ -168,6 +179,10 @@ public class SimAgent
 				location = currentAction.getDestination();
 				currentAction = null;
 			}
+		}
+		else if (currentAction.getType() == ActivityType.FOLLOW)
+		{
+			tickFollow(playerPosition);
 		}
 		else if (--remainingTicks <= 0)
 		{
@@ -200,7 +215,10 @@ public class SimAgent
 					queue.addFirst(activity);
 					currentAction = SimAction.navigate(activity.getDestination());
 					startedAction = currentAction;
-					beginNavigation(activity.getDestination(), target.getStand());
+					if (!beginNavigation(activity.getDestination(), target.getStand(), true))
+					{
+						failNavigation(activity.getDestination());
+					}
 					return;
 				}
 			}
@@ -216,12 +234,22 @@ public class SimAgent
 
 		startedAction = currentAction;
 		remainingTicks = Math.max(1, currentAction.getDurationTicks());
+		if (currentAction.getType() == ActivityType.FOLLOW)
+		{
+			movement.clear();
+			lastFollowTarget = null;
+			followFailures = 0;
+			return;
+		}
 		if (currentAction.getType() == ActivityType.NAVIGATE)
 		{
 			DraynorLocation destination = currentAction.getDestination();
 			ResourceTarget target = locateResource(destination);
 			activityFacing = target == null ? null : target.getFace();
-			beginNavigation(destination, target == null ? destination.getPoint() : target.getStand());
+			if (!beginNavigation(destination, target == null ? destination.getPoint() : target.getStand(), target != null))
+			{
+				failNavigation(destination);
+			}
 		}
 	}
 
@@ -232,15 +260,128 @@ public class SimAgent
 			: resourceLocator.locate(activity, destination.getPoint(), position);
 	}
 
-	private void beginNavigation(DraynorLocation destination, WorldPoint target)
+	private boolean beginNavigation(DraynorLocation destination, WorldPoint target, boolean exact)
 	{
-		List<WorldPoint> path = pathfinder != null
-			? pathfinder.path(position, target)
-			: target.equals(destination.getPoint())
-				? DraynorMap.path(location, destination) : straightLine(position, target);
+		List<WorldPoint> path;
+		if (pathfinder != null)
+		{
+			PathResult result = exact ? pathfinder.findPath(position, target) : pathfinder.findPathNear(position, target);
+			if (!result.isFound())
+			{
+				return false;
+			}
+			path = result.getPath();
+		}
+		else
+		{
+			if (target.equals(destination.getPoint()))
+			{
+				path = new java.util.ArrayList<>(straightLine(position, location.getPoint()));
+				path.addAll(DraynorMap.path(location, destination));
+			}
+			else
+			{
+				path = straightLine(position, target);
+			}
+		}
 		movement.clear();
 		movement.addAll(path);
 		remainingTicks = Math.max(1, movement.size());
+		return true;
+	}
+
+	private void failNavigation(DraynorLocation destination)
+	{
+		currentAction = null;
+		startedAction = null;
+		remainingTicks = 0;
+		movement.clear();
+		activityFacing = null;
+		SimAction dependent = queue.peekFirst();
+		if (dependent != null && dependent.getDestination() == destination
+			&& dependent.getType() != ActivityType.NAVIGATE)
+		{
+			queue.removeFirst();
+		}
+	}
+
+	private void tickFollow(WorldPoint playerPosition)
+	{
+		if (playerPosition == null || !DraynorLocation.isInZone(playerPosition)
+			|| position.distanceTo2D(playerPosition) > FOLLOW_MAX_DISTANCE)
+		{
+			finishFollow();
+			return;
+		}
+
+		activityFacing = playerPosition;
+		int distance = position.distanceTo2D(playerPosition);
+		if (distance <= FOLLOW_DISTANCE)
+		{
+			movement.clear();
+			lastFollowTarget = playerPosition;
+			followFailures = 0;
+		}
+		else if (movement.isEmpty() || !playerPosition.equals(lastFollowTarget))
+		{
+			List<WorldPoint> route;
+			if (pathfinder != null)
+			{
+				PathResult result = pathfinder.findPathNear(position, playerPosition);
+				if (!result.isFound())
+				{
+					recordFollowFailure(playerPosition);
+					return;
+				}
+				route = new java.util.ArrayList<>(result.getPath());
+			}
+			else
+			{
+				route = new java.util.ArrayList<>(straightLine(position, playerPosition));
+			}
+			while (!route.isEmpty() && route.get(route.size() - 1).distanceTo2D(playerPosition) < FOLLOW_DISTANCE)
+			{
+				route.remove(route.size() - 1);
+			}
+			if (route.isEmpty())
+			{
+				recordFollowFailure(playerPosition);
+				return;
+			}
+			movement.clear();
+			movement.addAll(route);
+			lastFollowTarget = playerPosition;
+			followFailures = 0;
+		}
+
+		if (!movement.isEmpty())
+		{
+			position = movement.removeFirst();
+		}
+		if (--remainingTicks <= 0)
+		{
+			finishFollow();
+		}
+	}
+
+	private void recordFollowFailure(WorldPoint playerPosition)
+	{
+		movement.clear();
+		lastFollowTarget = playerPosition;
+		if (++followFailures >= FOLLOW_MAX_FAILURES || --remainingTicks <= 0)
+		{
+			finishFollow();
+		}
+	}
+
+	private void finishFollow()
+	{
+		currentAction = null;
+		remainingTicks = 0;
+		movement.clear();
+		activityFacing = null;
+		lastFollowTarget = null;
+		followFailures = 0;
 	}
 
 	private static List<WorldPoint> straightLine(WorldPoint from, WorldPoint to)
@@ -272,7 +413,7 @@ public class SimAgent
 	public void showSpeech(String text)
 	{
 		overheadText = text;
-		overheadTicks = 10;
+		overheadTicks = 6;
 	}
 
 	public long getLastSocialAt()
@@ -305,16 +446,35 @@ public class SimAgent
 		this.socialInFlight = socialInFlight;
 	}
 
+	public boolean isFollowing()
+	{
+		if (currentAction != null && currentAction.getType() == ActivityType.FOLLOW)
+		{
+			return true;
+		}
+		return queue.stream().anyMatch(action -> action.getType() == ActivityType.FOLLOW);
+	}
+
+	public void stopFollowing()
+	{
+		queue.removeIf(action -> action.getType() == ActivityType.FOLLOW);
+		if (currentAction != null && currentAction.getType() == ActivityType.FOLLOW)
+		{
+			finishFollow();
+		}
+	}
+
 	public List<SimAction> snapshotSchedule()
 	{
 		List<SimAction> actions = new java.util.ArrayList<>();
-		if (currentAction != null && !currentAction.isConversationAction())
+		if (currentAction != null && !currentAction.isConversationAction()
+			&& currentAction.getType() != ActivityType.FOLLOW)
 		{
 			actions.add(currentAction);
 		}
 		for (SimAction action : queue)
 		{
-			if (!action.isConversationAction())
+			if (!action.isConversationAction() && action.getType() != ActivityType.FOLLOW)
 			{
 				actions.add(action);
 			}

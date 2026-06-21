@@ -3,6 +3,8 @@ package io.github.willthehuman.runeslop.agent;
 import com.google.gson.JsonObject;
 import io.github.willthehuman.runeslop.sim.CuratedCast;
 import io.github.willthehuman.runeslop.sim.ConversationTurnRequest;
+import io.github.willthehuman.runeslop.sim.ActivityType;
+import io.github.willthehuman.runeslop.sim.FishingMethod;
 import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
 import io.github.willthehuman.runeslop.sim.SimulationEngine;
@@ -61,6 +63,30 @@ public class AgentSkillRegistryTest
 	}
 
 	@Test
+	public void preservesFishingMethodAndQueuesBoundedFollow()
+	{
+		SkillContext context = new SkillContext(engine, 12, null, 0, true);
+		JsonObject fish = new JsonObject();
+		fish.addProperty("destination", "FISHING_NORTH");
+		fish.addProperty("duration_seconds", 45);
+		fish.addProperty("fishing_method", "ROD");
+		assertTrue(registry.apply("fish", agent, fish, context).isAccepted());
+		assertTrue(agent.snapshotSchedule().stream().anyMatch(action ->
+			action.getType() == ActivityType.FISH && action.getFishingMethod() == FishingMethod.ROD));
+
+		assertTrue(registry.apply("follow_player", agent, new JsonObject(), context).isAccepted());
+		assertTrue(agent.isFollowing());
+	}
+
+	@Test
+	public void oldFishingActionsDefaultToNet()
+	{
+		SimAction action = SimAction.activity(ActivityType.FISH,
+			io.github.willthehuman.runeslop.sim.DraynorLocation.FISHING_NORTH, 20);
+		assertEquals(FishingMethod.NET, action.getFishingMethod());
+	}
+
+	@Test
 	public void conversationContextForcesTargetAndMetadata()
 	{
 		SkillContext context = new SkillContext(engine, 12, "OtherAgent", 42);
@@ -80,7 +106,7 @@ public class AgentSkillRegistryTest
 	{
 		@Override public void onSpeech(SimAgent agent, String message) { }
 		@Override public void onRoutineNeeded(SimAgent agent) { }
-		@Override public void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage) { }
+		@Override public void onSocialNeeded(SimAgent agent, String sanitizedPlayerMessage, boolean directRequest) { }
 		@Override public SocialRequestStatus onAmbientTurnNeeded(ConversationTurnRequest request) { return SocialRequestStatus.UNAVAILABLE; }
 	}
 }

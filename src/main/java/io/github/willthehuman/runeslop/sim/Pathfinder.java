@@ -11,10 +11,16 @@ import net.runelite.api.coords.WorldPoint;
 public interface Pathfinder
 {
 	/**
-	 * Attempts an exact collision-aware path. Unlike {@link #path}, this never substitutes a
-	 * straight line or snaps the destination, so callers can safely test reachability.
+	 * Attempts an exact collision-aware path. This never substitutes a straight line or snaps
+	 * the destination, so callers can safely test reachability.
 	 */
 	PathResult findPath(WorldPoint from, WorldPoint to);
+
+	/**
+	 * Attempts a collision-aware path to the destination or the nearest walkable tile around it.
+	 * This never substitutes an unsafe straight line.
+	 */
+	PathResult findPathNear(WorldPoint from, WorldPoint to);
 
 	List<WorldPoint> path(WorldPoint from, WorldPoint to);
 }

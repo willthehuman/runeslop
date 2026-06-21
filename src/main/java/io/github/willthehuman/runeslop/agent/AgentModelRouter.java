@@ -14,6 +14,9 @@ import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
 import io.github.willthehuman.runeslop.sim.SimulationEngine;
 import io.github.willthehuman.runeslop.sim.SocialRequestStatus;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.runelite.client.callback.ClientThread;
 
@@ -28,6 +31,7 @@ public class AgentModelRouter
 	private final SimulationEngine engine;
 	private final Runnable stateChanged;
 	private final AtomicInteger inFlight = new AtomicInteger();
+	private final Map<UUID, String> pendingDirectRequests = new HashMap<>();
 	private volatile boolean active;
 	private volatile int generation;
 
@@ -54,6 +58,7 @@ public class AgentModelRouter
 		generation++;
 		httpClient.cancelAll();
 		inFlight.set(0);
+		pendingDirectRequests.clear();
 		for (SimAgent agent : engine.getAgents())
 		{
 			agent.setRoutineInFlight(false);
@@ -75,24 +80,32 @@ public class AgentModelRouter
 		}
 
 		agent.setRoutineInFlight(true);
-		submit(ModelLane.ROUTINE, provider, config.routineModel(), agent, null, null);
+		submit(ModelLane.ROUTINE, provider, config.routineModel(), agent, null, null, false);
 	}
 
-	public void requestSocial(SimAgent agent, String sanitizedMessage)
+	public void requestSocial(SimAgent agent, String sanitizedMessage, boolean directRequest)
 	{
-		if (!active || agent.isSocialInFlight())
+		if (!active)
 		{
+			return;
+		}
+		if (agent.isSocialInFlight())
+		{
+			if (directRequest)
+			{
+				pendingDirectRequests.put(agent.getProfile().getId(), sanitizedMessage);
+			}
 			return;
 		}
 		ModelProvider provider = config.socialProvider();
 		if (provider == ModelProvider.DISABLED || !reserve())
 		{
-			engine.addFallbackReply(agent, sanitizedMessage);
+			engine.addFallbackReply(agent, sanitizedMessage, directRequest);
 			return;
 		}
 
 		agent.setSocialInFlight(true);
-		submit(ModelLane.SOCIAL, provider, config.socialModel(), agent, sanitizedMessage, null);
+		submit(ModelLane.SOCIAL, provider, config.socialModel(), agent, sanitizedMessage, null, directRequest);
 	}
 
 	public SocialRequestStatus requestAmbientTurn(ConversationTurnRequest request)
@@ -116,7 +129,7 @@ public class AgentModelRouter
 			return SocialRequestStatus.BUSY;
 		}
 		speaker.setSocialInFlight(true);
-		submit(ModelLane.SOCIAL, provider, config.socialModel(), speaker, null, request);
+		submit(ModelLane.SOCIAL, provider, config.socialModel(), speaker, null, request, false);
 		return SocialRequestStatus.STARTED;
 	}
 
@@ -137,14 +150,14 @@ public class AgentModelRouter
 	}
 
 	private void submit(ModelLane lane, ModelProvider provider, String model, SimAgent agent,
-		String playerMessage, ConversationTurnRequest conversationRequest)
+		String playerMessage, ConversationTurnRequest conversationRequest, boolean directRequest)
 	{
 		final int requestGeneration = generation;
 		// Live world context is local-only: never include it in third-party (OpenRouter) prompts.
 		String worldContext = provider == ModelProvider.OLLAMA ? engine.getWorldSnapshot().summary() : "";
-		httpClient.submit(provider, model, systemPrompt(lane, agent, conversationRequest),
+		httpClient.submit(provider, model, systemPrompt(lane, agent, conversationRequest, directRequest),
 			userPrompt(lane, agent, playerMessage, worldContext, conversationRequest),
-			skills.toolSchemas(), new LlmCallback()
+			skills.toolSchemas(lane, conversationRequest != null, directRequest), new LlmCallback()
 			{
 				@Override
 				public void onSuccess(LlmResponse response)
@@ -157,7 +170,7 @@ public class AgentModelRouter
 					{
 						if (active && generation == requestGeneration)
 						{
-							apply(lane, agent, playerMessage, conversationRequest, response);
+							apply(lane, agent, playerMessage, conversationRequest, directRequest, response);
 						}
 					});
 				}
@@ -173,7 +186,7 @@ public class AgentModelRouter
 					{
 						if (active && generation == requestGeneration)
 						{
-							fail(lane, agent, playerMessage, conversationRequest);
+							fail(lane, agent, playerMessage, conversationRequest, directRequest);
 						}
 					});
 				}
@@ -181,36 +194,52 @@ public class AgentModelRouter
 	}
 
 	private void apply(ModelLane lane, SimAgent agent, String playerMessage,
-		ConversationTurnRequest conversationRequest, LlmResponse response)
+		ConversationTurnRequest conversationRequest, boolean directRequest, LlmResponse response)
 	{
 		if (!active || conversationRequest != null
 			&& !engine.isConversationActive(conversationRequest.getConversationId()))
 		{
 			agent.setSocialInFlight(false);
+			drainPendingDirect(agent);
 			return;
 		}
 
 		SkillContext context = conversationRequest == null
-			? new SkillContext(engine, config.actionQueueLimit())
+			? new SkillContext(engine, config.actionQueueLimit(), null, 0,
+				lane == ModelLane.SOCIAL && directRequest)
 			: new SkillContext(engine, config.actionQueueLimit(),
 				conversationRequest.getRecipient().getProfile().getName(), conversationRequest.getConversationId());
 		int accepted = 0;
 		int count = 0;
+		LlmToolCall speechCall = null;
 		for (LlmToolCall call : response.getToolCalls())
 		{
 			if (++count > MAX_TOOL_CALLS)
 			{
 				break;
 			}
+			if (!toolAllowed(lane, conversationRequest, directRequest, call.getName()))
+			{
+				continue;
+			}
+			if ("speak".equalsIgnoreCase(call.getName()))
+			{
+				speechCall = call;
+				continue;
+			}
 			if (skills.apply(call.getName(), agent, call.getArguments(), context).isAccepted())
 			{
 				accepted++;
 			}
 		}
+		if (speechCall != null && skills.apply(speechCall.getName(), agent, speechCall.getArguments(), context).isAccepted())
+		{
+			accepted++;
+		}
 
 		if (lane == ModelLane.SOCIAL && conversationRequest != null && !context.isSpeechQueued())
 		{
-			String content = clean(response.getContent(), 120);
+			String content = cleanDialogue(response.getContent(), agent.getProfile().getName(), 80);
 			if (!content.isEmpty())
 			{
 				agent.enqueueConversationFirst(SimAction.conversationSpeak(content,
@@ -219,12 +248,17 @@ public class AgentModelRouter
 				context.markSpeechQueued();
 			}
 		}
-		else if (lane == ModelLane.SOCIAL && accepted == 0)
+		else if (lane == ModelLane.SOCIAL && !context.isSpeechQueued())
 		{
-			String content = clean(response.getContent(), 120);
+			String content = cleanDialogue(response.getContent(), agent.getProfile().getName(), 80);
+			if (content.isEmpty() && directRequest && accepted > 0)
+			{
+				content = "sure";
+			}
 			if (!content.isEmpty())
 			{
 				agent.enqueueFirst(SimAction.speak(content, "player"), config.actionQueueLimit());
+				context.markSpeechQueued();
 				accepted++;
 			}
 		}
@@ -246,14 +280,15 @@ public class AgentModelRouter
 			}
 			else if (conversationRequest == null && accepted == 0)
 			{
-				engine.addFallbackReply(agent, playerMessage);
+				engine.addFallbackReply(agent, playerMessage, directRequest);
 			}
 		}
 		stateChanged.run();
+		drainPendingDirect(agent);
 	}
 
 	private void fail(ModelLane lane, SimAgent agent, String playerMessage,
-		ConversationTurnRequest conversationRequest)
+		ConversationTurnRequest conversationRequest, boolean directRequest)
 	{
 		if (!active)
 		{
@@ -269,35 +304,57 @@ public class AgentModelRouter
 			agent.setSocialInFlight(false);
 			if (conversationRequest == null)
 			{
-				engine.addFallbackReply(agent, playerMessage);
+				engine.addFallbackReply(agent, playerMessage, directRequest);
 			}
 			else
 			{
 				engine.conversationTurnFailed(conversationRequest.getConversationId());
 			}
 		}
+		drainPendingDirect(agent);
 	}
 
-	private static String systemPrompt(ModelLane lane, SimAgent agent, ConversationTurnRequest conversationRequest)
+	private void drainPendingDirect(SimAgent agent)
+	{
+		if (!active || agent.isSocialInFlight())
+		{
+			return;
+		}
+		String pending = pendingDirectRequests.remove(agent.getProfile().getId());
+		if (pending != null)
+		{
+			requestSocial(agent, pending, true);
+		}
+	}
+
+	private static String systemPrompt(ModelLane lane, SimAgent agent, ConversationTurnRequest conversationRequest,
+		boolean directRequest)
 	{
 		String shared = "You control only one fictional RuneScape-like puppet in a private local simulation. "
-			+ "Never claim to affect the real game. Stay in character, use only the supplied tools, keep chat under 100 characters, "
-			+ "and never request credentials or personal information. Name: " + agent.getProfile().getName()
+			+ "Never claim to affect the real game. Stay in character and use only supplied tools. Chat like a real OSRS public-chat player: "
+			+ "one line under 80 characters, usually lowercase, concise and context-aware. Use slang or a typo only when natural. "
+			+ "Avoid stage directions, polished speeches, repeated greetings or names, forced jokes, lore dumps, and meta-commentary. "
+			+ "Never request credentials or personal information. Name: " + agent.getProfile().getName()
 			+ ". Personality: " + agent.getProfile().getPersonality() + ". Goal: " + agent.getProfile().getGoal() + ". ";
 		if (lane == ModelLane.ROUTINE)
 		{
-			return shared + "Queue a varied peaceful routine of 3 to 6 actions. Prefer bank_stand, woodcut, fish, idle, navigate, and occasional emote. Do not speak unless it fits naturally.";
+			return shared + "Queue a varied peaceful routine of 3 to 6 actions. Prefer bank_stand, woodcut, fish, idle, navigate, and occasional emote. Choose NET or ROD when fishing. Speak rarely.";
 		}
 		if (conversationRequest != null)
 		{
 			String instruction = conversationRequest.getLineNumber() == 1
-				? "Start one casual line addressed to " : "Write exactly one casual reply to ";
+				? "Start one casual line with " : "Write exactly one casual reply to ";
 			return shared + instruction
 				+ conversationRequest.getRecipient().getProfile().getName()
-				+ ". Keep it natural and varied; avoid stage directions and meta-commentary."
+				+ ". Do not address them by name unless it is genuinely needed."
 				+ (conversationRequest.getLineNumber() == 1 ? "" : " Respond directly to the latest line without another greeting.");
 		}
-		return shared + "React briefly to the supplied social event. Decide whether to speak, emote, remember, or do nothing.";
+		if (directRequest)
+		{
+			return shared + "The player directly asked you to do something. Decide independently whether it fits your personality and current activity. "
+				+ "To accept, call the relevant action tool and optionally speak. To refuse, speak briefly or do nothing. Always honor stop_following.";
+		}
+		return shared + "React briefly to the supplied social event. Decide whether to speak, emote, remember, act, or do nothing.";
 	}
 
 	private static String userPrompt(ModelLane lane, SimAgent agent, String playerMessage, String worldContext,
@@ -332,5 +389,28 @@ public class AgentModelRouter
 	{
 		String clean = value == null ? "" : value.replaceAll("<[^>]+>", "").replaceAll("[\\p{Cntrl}]", "").trim();
 		return clean.length() <= max ? clean : clean.substring(0, max);
+	}
+
+	private static String cleanDialogue(String value, String agentName, int max)
+	{
+		String clean = clean(value, max * 2).replaceAll("\\s+", " ").trim();
+		clean = clean.replaceFirst("(?i)^" + java.util.regex.Pattern.quote(agentName) + "\\s*:\\s*", "");
+		if (clean.length() >= 2 && ((clean.startsWith("\"") && clean.endsWith("\""))
+			|| (clean.startsWith("'") && clean.endsWith("'"))))
+		{
+			clean = clean.substring(1, clean.length() - 1).trim();
+		}
+		return clean.length() <= max ? clean : clean.substring(0, max).trim();
+	}
+
+	private static boolean toolAllowed(ModelLane lane, ConversationTurnRequest conversationRequest,
+		boolean directRequest, String name)
+	{
+		String normalized = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+		if (conversationRequest != null)
+		{
+			return "speak".equals(normalized) || "remember".equals(normalized) || "emote".equals(normalized);
+		}
+		return directRequest || !("follow_player".equals(normalized) || "stop_following".equals(normalized));
 	}
 }

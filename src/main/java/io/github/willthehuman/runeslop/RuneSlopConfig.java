@@ -41,7 +41,7 @@ public interface RuneSlopConfig extends Config
 		return 12;
 	}
 
-	@ConfigItem(keyName = "overheadChat", name = "Overhead chat", description = "Render names and dialogue over puppets", section = populationSection, position = 2)
+	@ConfigItem(keyName = "overheadChat", name = "Overhead chat", description = "Render native-style yellow dialogue over puppets", section = populationSection, position = 2)
 	default boolean overheadChat()
 	{
 		return true;

@@ -59,7 +59,7 @@ public class GridPathfinderTest
 	}
 
 	@Test
-	public void distinguishesUnreachableFromNavigationFallback()
+	public void neverFallsBackThroughBlockedTerrain()
 	{
 		FakeCollisionMap map = new FakeCollisionMap();
 		// Fully wall off the goal so A* cannot reach it.
@@ -80,9 +80,7 @@ public class GridPathfinderTest
 		List<WorldPoint> path = finder.path(from, to);
 		PathResult exact = finder.findPath(from, to);
 
-		assertFalse(path.isEmpty());
-		assertEquals(to, path.get(path.size() - 1));
-		assertContiguousFrom(from, path);
+		assertTrue(path.isEmpty());
 		assertEquals(PathResult.Status.UNREACHABLE, exact.getStatus());
 	}
 

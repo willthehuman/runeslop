@@ -6,6 +6,7 @@ public enum ActivityType
 	BANK_STAND,
 	WOODCUT,
 	FISH,
+	FOLLOW,
 	IDLE,
 	EMOTE,
 	SPEAK
