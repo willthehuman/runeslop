@@ -212,7 +212,11 @@ public class SimulationEngine
 			boolean routed = false;
 			for (SimAgent agent : agents)
 			{
-				if (!mentionsAgent(lower, agent) || agent.getPosition().distanceTo2D(player) > radius)
+				boolean named = mentionsAgent(lower, agent) && agent.getPosition().distanceTo2D(player) <= radius;
+				// A stop targets every puppet currently following the player, even if unnamed: a
+				// following puppet stays within ~2 tiles, so it is always within social range.
+				boolean stopTarget = command == CommandType.STOP_FOLLOWING && agent.isFollowing();
+				if (!named && !stopTarget)
 				{
 					continue;
 				}
@@ -221,11 +225,16 @@ public class SimulationEngine
 				{
 					cancelConversation();
 				}
+				agent.setLastSocialAt(now);
 				if (command == CommandType.STOP_FOLLOWING)
 				{
+					// Stop deterministically and acknowledge in-character. Never route a stop to the
+					// social model, which would otherwise have follow_player available and could
+					// immediately re-follow the puppet we were just told to release.
 					agent.stopFollowing();
+					acknowledgeStop(agent);
+					continue;
 				}
-				agent.setLastSocialAt(now);
 				listener.onSocialNeeded(agent, sanitized, true);
 			}
 			if (routed)
@@ -404,6 +413,13 @@ public class SimulationEngine
 		agent.enqueueFirst(SimAction.speak(reply, "player"), queueLimit.getAsInt());
 	}
 
+	private void acknowledgeStop(SimAgent agent)
+	{
+		String[] acknowledgements = {"ok", "alright", "sure", "np"};
+		String reply = acknowledgements[Math.floorMod(agent.getProfile().getName().hashCode(), acknowledgements.length)];
+		agent.enqueueFirst(SimAction.speak(reply, "player"), queueLimit.getAsInt());
+	}
+
 	private void applyFallbackCommand(SimAgent agent, String message, CommandType command)
 	{
 		if (command == CommandType.STOP_FOLLOWING)
@@ -518,7 +534,8 @@ public class SimulationEngine
 
 	private static CommandType commandType(String lowerMessage)
 	{
-		if (lowerMessage.matches(".*\\b(stop following|stop follow|don't follow|dont follow)\\b.*"))
+		if (lowerMessage.matches(".*\\b(stop following|stop follow|stop it|quit following|don't follow|dont follow|"
+			+ "leave me alone|go back|go do your own thing|do your own thing|you can stop|stop)\\b.*"))
 		{
 			return CommandType.STOP_FOLLOWING;
 		}

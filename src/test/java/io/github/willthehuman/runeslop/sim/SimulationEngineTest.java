@@ -82,6 +82,75 @@ public class SimulationEngineTest
 	}
 
 	@Test
+	public void unnamedStopEndsFollowAndAcknowledges()
+	{
+		RecordingListener listener = new RecordingListener();
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20, 41L);
+		engine.load(CuratedCast.create(), 1);
+		SimAgent agent = engine.getAgents().get(0);
+		agent.enqueueFirst(SimAction.follow(200), 8);
+		assertTrue(agent.isFollowing());
+
+		engine.handleLocalChat("stop following me", agent.getPosition(), 12, 1.0, 0, 10_000L);
+
+		assertFalse(agent.isFollowing());
+		assertTrue("stop must not be routed to the social model", listener.social.isEmpty());
+		engine.tick();
+		assertFalse("an acknowledgement line must be spoken", listener.speech.isEmpty());
+	}
+
+	@Test
+	public void goBackPhraseEndsFollowAndResumesSchedule()
+	{
+		SimulationEngine engine = new SimulationEngine(new RecordingListener(), () -> 8, () -> 6, () -> 20, 43L);
+		engine.load(CuratedCast.create(), 1);
+		SimAgent agent = engine.getAgents().get(0);
+		agent.enqueueFirst(SimAction.follow(200), 8);
+		assertTrue(agent.isFollowing());
+
+		engine.handleLocalChat("go back to what you were doing", agent.getPosition(), 12, 1.0, 0, 10_000L);
+
+		assertFalse(agent.isFollowing());
+		// The acknowledgement sits in front of the pre-follow schedule, which resumes behind it.
+		assertTrue(agent.getQueueSize() > 1);
+	}
+
+	@Test
+	public void unnamedStopStopsEveryFollowingPuppet()
+	{
+		RecordingListener listener = new RecordingListener();
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20, 47L);
+		engine.load(CuratedCast.create(), 12);
+		List<SimAgent> following = engine.getAgents().subList(0, 3);
+		for (SimAgent agent : following)
+		{
+			agent.enqueueFirst(SimAction.follow(200), 8);
+			assertTrue(agent.isFollowing());
+		}
+
+		engine.handleLocalChat("stop following", new WorldPoint(3085, 3228, 0), 12, 1.0, 0, 10_000L);
+
+		for (SimAgent agent : following)
+		{
+			assertFalse(agent.isFollowing());
+		}
+		assertTrue("stop must not be routed to the social model", listener.social.isEmpty());
+	}
+
+	@Test
+	public void stopWithNoFollowingPuppetsIsOrdinaryChat()
+	{
+		RecordingListener listener = new RecordingListener();
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20, 53L);
+		engine.load(CuratedCast.create(), 12);
+
+		engine.handleLocalChat("stop following", new WorldPoint(3085, 3228, 0), 12, 2.0, 0, 10_000L);
+
+		// With nobody following, a stop must degrade to ordinary scored chat, never a direct command.
+		assertTrue(listener.directSocial.stream().noneMatch(direct -> direct));
+	}
+
+	@Test
 	public void fallbackAgentsIndependentlyAcceptOrRefuseCommands()
 	{
 		SimulationEngine engine = new SimulationEngine(new RecordingListener(), () -> 8, () -> 6, () -> 20, 19L);
