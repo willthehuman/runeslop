@@ -23,22 +23,34 @@ import net.runelite.client.callback.ClientThread;
 public class CastRepository
 {
 	private final Gson gson;
-	private final ClientThread clientThread;
-	private final Path directory = RuneLite.RUNELITE_DIR.toPath().resolve("runeslop");
-	private final Path stateFile = directory.resolve("cast-v1.json");
+	private final Consumer<Runnable> clientInvoker;
+	private final Path directory;
+	private final Path stateFile;
 	private ScheduledExecutorService executor;
 	private ScheduledFuture<?> pendingSave;
 	private volatile boolean active;
+	private String pendingJson;
 
 	@Inject
 	public CastRepository(Gson gson, ClientThread clientThread)
 	{
-		this.gson = gson;
-		this.clientThread = clientThread;
+		this(gson, clientThread::invoke, RuneLite.RUNELITE_DIR.toPath().resolve("runeslop"));
 	}
 
-	public void start()
+	CastRepository(Gson gson, Consumer<Runnable> clientInvoker, Path directory)
 	{
+		this.gson = gson;
+		this.clientInvoker = clientInvoker;
+		this.directory = directory;
+		this.stateFile = directory.resolve("cast-v1.json");
+	}
+
+	public synchronized void start()
+	{
+		if (executor != null)
+		{
+			return;
+		}
 		active = true;
 		executor = Executors.newSingleThreadScheduledExecutor(runnable ->
 		{
@@ -48,12 +60,12 @@ public class CastRepository
 		});
 	}
 
-	public void loadAsync(Consumer<CastState> callback)
+	public synchronized void loadAsync(Consumer<CastState> callback)
 	{
 		ScheduledExecutorService current = executor;
 		if (current == null)
 		{
-			clientThread.invoke(() -> callback.accept(CuratedCast.create()));
+			clientInvoker.accept(() -> callback.accept(CuratedCast.create()));
 			return;
 		}
 		current.execute(() ->
@@ -61,7 +73,7 @@ public class CastRepository
 			CastState state = read();
 			if (active)
 			{
-				clientThread.invoke(() ->
+				clientInvoker.accept(() ->
 				{
 					if (active)
 					{
@@ -79,11 +91,22 @@ public class CastRepository
 			return;
 		}
 		String json = gson.toJson(state);
+		pendingJson = json;
 		if (pendingSave != null)
 		{
 			pendingSave.cancel(false);
 		}
-		pendingSave = executor.schedule(() -> write(json), 2, TimeUnit.SECONDS);
+		pendingSave = executor.schedule(() ->
+		{
+			write(json);
+			synchronized (this)
+			{
+				if (pendingJson == json)
+				{
+					pendingJson = null;
+				}
+			}
+		}, 2, TimeUnit.SECONDS);
 	}
 
 	public synchronized void shutdown()
@@ -93,6 +116,11 @@ public class CastRepository
 		{
 			pendingSave.cancel(false);
 			pendingSave = null;
+		}
+		if (pendingJson != null)
+		{
+			write(pendingJson);
+			pendingJson = null;
 		}
 		if (executor != null)
 		{
@@ -127,10 +155,10 @@ public class CastRepository
 
 	private void write(String json)
 	{
+		Path temporary = directory.resolve("cast-v1.json.new");
 		try
 		{
 			Files.createDirectories(directory);
-			Path temporary = directory.resolve("cast-v1.json.new");
 			Files.write(temporary, json.getBytes(StandardCharsets.UTF_8));
 			try
 			{
@@ -143,6 +171,13 @@ public class CastRepository
 		}
 		catch (IOException ex)
 		{
+			try
+			{
+				Files.deleteIfExists(temporary);
+			}
+			catch (IOException ignored)
+			{
+			}
 			log.debug("Unable to persist RuneSlop cast state", ex);
 		}
 	}

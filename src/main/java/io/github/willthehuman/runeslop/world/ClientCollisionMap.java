@@ -22,25 +22,27 @@ public class ClientCollisionMap implements CollisionMap
 	@Override
 	public int flagsAt(WorldPoint tile)
 	{
-		if (tile == null)
-		{
-			return OUT_OF_BOUNDS;
-		}
+		return tile == null ? OUT_OF_BOUNDS : flagsAt(tile.getX(), tile.getY(), tile.getPlane());
+	}
+
+	@Override
+	public int flagsAt(int x, int y, int plane)
+	{
 		WorldView worldView = client.getTopLevelWorldView();
 		if (worldView == null)
 		{
 			return OUT_OF_BOUNDS;
 		}
 		CollisionData[] maps = worldView.getCollisionMaps();
-		int plane = tile.getPlane();
 		if (maps == null || plane < 0 || plane >= maps.length || maps[plane] == null)
 		{
 			return OUT_OF_BOUNDS;
 		}
-		int sceneX = tile.getX() - worldView.getBaseX();
-		int sceneY = tile.getY() - worldView.getBaseY();
+		int sceneX = x - worldView.getBaseX();
+		int sceneY = y - worldView.getBaseY();
 		int[][] flags = maps[plane].getFlags();
-		if (flags == null || sceneX < 0 || sceneY < 0 || sceneX >= flags.length || sceneY >= flags[sceneX].length)
+		if (flags == null || sceneX < 0 || sceneY < 0 || sceneX >= flags.length
+			|| flags[sceneX] == null || sceneY >= flags[sceneX].length)
 		{
 			return OUT_OF_BOUNDS;
 		}

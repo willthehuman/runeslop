@@ -1,7 +1,9 @@
 package io.github.willthehuman.runeslop.sim;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import net.runelite.api.coords.WorldPoint;
 import org.junit.Test;
 
@@ -183,7 +185,7 @@ public class SimulationEngineTest
 		RecordingListener listener = new RecordingListener();
 		listener.ambientStatus = SocialRequestStatus.STARTED;
 		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20,
-			() -> 20, () -> 0, () -> 3, 21L);
+			() -> 20, () -> 0, () -> 3, System::currentTimeMillis, 21L);
 		engine.load(CuratedCast.create(), 2);
 
 		engine.requestAmbientConversation();
@@ -228,7 +230,7 @@ public class SimulationEngineTest
 	{
 		RecordingListener listener = new RecordingListener();
 		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20,
-			() -> 20, () -> 0, () -> 3, 25L);
+			() -> 20, () -> 0, () -> 3, System::currentTimeMillis, 25L);
 		engine.load(CuratedCast.create(), 2);
 
 		engine.requestAmbientConversation();
@@ -249,7 +251,7 @@ public class SimulationEngineTest
 		RecordingListener listener = new RecordingListener();
 		listener.ambientStatus = SocialRequestStatus.BUSY;
 		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20,
-			() -> 20, () -> 0, () -> 3, 31L);
+			() -> 20, () -> 0, () -> 3, System::currentTimeMillis, 31L);
 		engine.load(CuratedCast.create(), 2);
 		engine.requestAmbientConversation();
 		long id = listener.ambient.get(0).getConversationId();
@@ -262,6 +264,64 @@ public class SimulationEngineTest
 		assertFalse(engine.isConversationActive(id));
 		assertTrue(listener.ambient.size() > 1);
 		assertTrue(listener.ambient.stream().allMatch(request -> request.getConversationId() == id));
+	}
+
+	@Test
+	public void lostTurnCallbackCannotStickConversationForever()
+	{
+		RecordingListener listener = new RecordingListener();
+		listener.ambientStatus = SocialRequestStatus.STARTED;
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20,
+			() -> 20, () -> 0, () -> 3, System::currentTimeMillis, 61L);
+		engine.load(CuratedCast.create(), 2);
+
+		engine.requestAmbientConversation();
+		long id = listener.ambient.get(0).getConversationId();
+		// The model turn callback is lost: never deliver a reply.
+
+		for (int i = 0; i < 500 && engine.isConversationActive(id); i++)
+		{
+			engine.tick();
+		}
+
+		assertFalse("lost turn must time out instead of sticking forever", engine.isConversationActive(id));
+		int ambientBefore = listener.ambient.size();
+		for (int i = 0; i < 400 && listener.ambient.size() == ambientBefore; i++)
+		{
+			engine.tick();
+		}
+		assertTrue("a new ambient conversation must become possible", listener.ambient.size() > ambientBefore);
+		assertNotEquals(id, listener.ambient.get(listener.ambient.size() - 1).getConversationId());
+	}
+
+	@Test
+	public void bareStopPhraseIsOrdinaryChatNotStopCommand()
+	{
+		RecordingListener listener = new RecordingListener();
+		SimulationEngine engine = new SimulationEngine(listener, () -> 8, () -> 6, () -> 20, 67L);
+		engine.load(CuratedCast.create(), 12);
+		SimAgent agent = engine.getAgents().get(0);
+		agent.enqueueFirst(SimAction.follow(200), 8);
+		assertTrue(agent.isFollowing());
+
+		engine.handleLocalChat("don't stop now " + agent.getProfile().getName(),
+			agent.getPosition(), 12, 2.0, 0, 10_000L);
+
+		assertTrue("bare stop must not end following", agent.isFollowing());
+		assertFalse("the message must still reach the social model", listener.social.isEmpty());
+	}
+
+	@Test
+	public void corruptPersistedFieldsFailValidation()
+	{
+		AgentRecord nullName = new AgentRecord(new AgentProfile(UUID.randomUUID(), null, "p", "g",
+			AppearancePreset.MAN, .5, .5, .5, .5), DraynorLocation.VILLAGE_SQUARE);
+		assertFalse(new CastState(Collections.singletonList(nullName)).isValid());
+
+		AgentRecord nullActionType = new AgentRecord(new AgentProfile(UUID.randomUUID(), "Named", "p", "g",
+			AppearancePreset.MAN, .5, .5, .5, .5), DraynorLocation.VILLAGE_SQUARE);
+		nullActionType.setQueuedActions(Collections.singletonList(new SimAction()));
+		assertFalse(new CastState(Collections.singletonList(nullActionType)).isValid());
 	}
 
 	private static final class RecordingListener implements SimulationListener

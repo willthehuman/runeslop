@@ -3,6 +3,8 @@ package io.github.willthehuman.runeslop.sim;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.coords.WorldPoint;
 
@@ -27,8 +29,8 @@ public class SimAgent
 	private String overheadText;
 	private int overheadTicks;
 	private long lastSocialAt;
-	private boolean routineInFlight;
-	private boolean socialInFlight;
+	private volatile boolean routineInFlight;
+	private volatile boolean socialInFlight;
 	private WorldPoint activityFacing;
 	private WorldPoint navigationTarget;
 	private boolean navigationExact;
@@ -36,6 +38,7 @@ public class SimAgent
 	private int followFailures;
 	private int placementIndex;
 	private boolean spawnReconciled;
+	private Pattern namePattern;
 
 	public SimAgent(AgentRecord record)
 	{
@@ -72,6 +75,16 @@ public class SimAgent
 	public AgentProfile getProfile()
 	{
 		return record.getProfile();
+	}
+
+	public Pattern getNamePattern()
+	{
+		if (namePattern == null)
+		{
+			String name = getProfile().getName().toLowerCase(Locale.ROOT);
+			namePattern = Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(name) + "(?![a-z0-9_])");
+		}
+		return namePattern;
 	}
 
 	public DraynorLocation getLocation()

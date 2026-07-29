@@ -60,6 +60,8 @@ public class RuneSlopOverlay extends Overlay
 		graphics.setFont(FontManager.getRunescapeBoldFont());
 		FontMetrics metrics = graphics.getFontMetrics();
 		List<SpeechAnchor> speechAnchors = new ArrayList<>();
+		boolean overheadChat = config.overheadChat();
+		boolean minimapDots = config.minimapDots();
 		for (SimAgent agent : agents)
 		{
 			LocalPoint local = puppetManager.getLocalLocation(agent);
@@ -68,7 +70,7 @@ public class RuneSlopOverlay extends Overlay
 				continue;
 			}
 
-			if (config.overheadChat() && agent.getOverheadText() != null)
+			if (overheadChat && agent.getOverheadText() != null)
 			{
 				String speech = agent.getOverheadText();
 				Point speechPoint = Perspective.getCanvasTextLocation(client, graphics, local, speech, CHAT_HEIGHT);
@@ -78,7 +80,7 @@ public class RuneSlopOverlay extends Overlay
 				}
 			}
 
-			if (config.minimapDots())
+			if (minimapDots)
 			{
 				Point minimap = Perspective.localToMinimap(client, local);
 				if (minimap != null)

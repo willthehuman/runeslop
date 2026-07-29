@@ -31,6 +31,7 @@ public class LlmHttpClient
 {
 	private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
 	private static final String OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+	private static final int OPENROUTER_MAX_COMPLETION_TOKENS = 220;
 
 	private final OkHttpClient httpClient;
 	private final Gson gson;
@@ -66,10 +67,10 @@ public class LlmHttpClient
 		messages.add(message("system", systemPrompt));
 		messages.add(message("user", userPrompt));
 		body.add("messages", messages);
-		body.add("tools", tools.deepCopy());
+		body.add("tools", tools == null ? new JsonArray() : tools.deepCopy());
 		if (provider == ModelProvider.OPENROUTER)
 		{
-			body.addProperty("max_completion_tokens", 220);
+			body.addProperty("max_completion_tokens", OPENROUTER_MAX_COMPLETION_TOKENS);
 		}
 		else
 		{
@@ -86,7 +87,7 @@ public class LlmHttpClient
 		}
 
 		OkHttpClient timedClient = httpClient.newBuilder()
-			.callTimeout(config.requestTimeout(), TimeUnit.SECONDS)
+			.callTimeout(Math.max(1, config.requestTimeout()), TimeUnit.SECONDS)
 			.build();
 		Call call = timedClient.newCall(request.build());
 		calls.add(call);
@@ -249,8 +250,7 @@ public class LlmHttpClient
 	/**
 	 * Removes chain-of-thought reasoning that thinking-capable models (notably via Ollama)
 	 * sometimes emit inline despite the {@code think:false} request flag, so only the final
-	 * answer reaches the cast. Handles both well-formed {@code <think>...</think>} blocks and a
-	 * truncated block that left only a closing tag.
+	 * answer reaches the cast. Handles well-formed {@code <think>...
 	 */
 	static String stripThinking(String content)
 	{
@@ -264,6 +264,7 @@ public class LlmHttpClient
 		{
 			cleaned = cleaned.substring(close + "</think>".length());
 		}
+		cleaned = cleaned.replaceAll("(?is)<think>.*$", "");
 		return cleaned.trim();
 	}
 

@@ -49,6 +49,7 @@ public class SceneResourceTracker implements ResourceLocator
 	private final Pathfinder pathfinder;
 	private final Map<ActivityType, Map<Long, Set<WorldPoint>>> objects = new EnumMap<>(ActivityType.class);
 	private final Set<NPC> fishingSpots = Collections.newSetFromMap(new IdentityHashMap<>());
+	private boolean seeded;
 
 	public SceneResourceTracker(Client client, CollisionMap collision, Pathfinder pathfinder)
 	{
@@ -61,6 +62,10 @@ public class SceneResourceTracker implements ResourceLocator
 
 	public void seed()
 	{
+		if (seeded)
+		{
+			return;
+		}
 		clear();
 		if (client == null)
 		{
@@ -101,6 +106,7 @@ public class SceneResourceTracker implements ResourceLocator
 		{
 			addNpc(npc);
 		}
+		seeded = true;
 	}
 
 	public void clear()
@@ -110,6 +116,7 @@ public class SceneResourceTracker implements ResourceLocator
 			tracked.clear();
 		}
 		fishingSpots.clear();
+		seeded = false;
 	}
 
 	public void addObject(GameObject object)
@@ -229,13 +236,19 @@ public class SceneResourceTracker implements ResourceLocator
 		{
 			return null;
 		}
-		List<Set<WorldPoint>> ordered = new ArrayList<>(footprints);
-		ordered.sort(Comparator.comparingInt((Set<WorldPoint> footprint) -> distanceTo(footprint, anchor))
-			.thenComparingInt(SceneResourceTracker::minimumX)
-			.thenComparingInt(SceneResourceTracker::minimumY));
-
-		for (Set<WorldPoint> footprint : ordered)
+		List<FootprintOrder> ordered = new ArrayList<>(footprints.size());
+		for (Set<WorldPoint> footprint : footprints)
 		{
+			ordered.add(new FootprintOrder(footprint, distanceTo(footprint, anchor),
+				minimumX(footprint), minimumY(footprint)));
+		}
+		ordered.sort(Comparator.comparingInt((FootprintOrder order) -> order.anchorDistance)
+			.thenComparingInt(order -> order.minX)
+			.thenComparingInt(order -> order.minY));
+
+		for (FootprintOrder order : ordered)
+		{
+			Set<WorldPoint> footprint = order.footprint;
 			List<WorldPoint> candidates = border(footprint);
 			ResourceTarget best = null;
 			int bestLength = Integer.MAX_VALUE;
@@ -243,6 +256,12 @@ public class SceneResourceTracker implements ResourceLocator
 			for (WorldPoint candidate : candidates)
 			{
 				if (!collision.isStandable(candidate))
+				{
+					continue;
+				}
+				int lower = Math.max(Math.abs(candidate.getX() - actorPosition.getX()),
+					Math.abs(candidate.getY() - actorPosition.getY()));
+				if (best != null && lower > bestLength)
 				{
 					continue;
 				}
@@ -372,4 +391,21 @@ public class SceneResourceTracker implements ResourceLocator
 	{
 		return points.stream().mapToInt(WorldPoint::getY).min().orElse(Integer.MAX_VALUE);
 	}
+
+	private static final class FootprintOrder
+	{
+		private final Set<WorldPoint> footprint;
+		private final int anchorDistance;
+		private final int minX;
+		private final int minY;
+
+		private FootprintOrder(Set<WorldPoint> footprint, int anchorDistance, int minX, int minY)
+		{
+			this.footprint = footprint;
+			this.anchorDistance = anchorDistance;
+			this.minX = minX;
+			this.minY = minY;
+		}
+	}
+
 }

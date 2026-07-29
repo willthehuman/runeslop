@@ -196,6 +196,8 @@ public class AgentSkillRegistry
 
 	private static final class FollowSkill extends BaseSkill
 	{
+		private static final int FOLLOW_DURATION_TICKS = 200;
+
 		private FollowSkill()
 		{
 			super("follow_player", "Follow the requesting player for up to two minutes. Use only after deciding to accept their request.", objectSchema());
@@ -208,7 +210,7 @@ public class AgentSkillRegistry
 			{
 				return SkillResult.rejected("Following requires a direct player request");
 			}
-			agent.enqueueFirst(SimAction.follow(200), context.getQueueLimit());
+			agent.enqueueFirst(SimAction.follow(FOLLOW_DURATION_TICKS), context.getQueueLimit());
 			return SkillResult.accepted("Started following player");
 		}
 	}

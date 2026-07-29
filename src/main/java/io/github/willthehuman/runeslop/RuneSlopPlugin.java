@@ -94,13 +94,13 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		populationVisible = false;
 		engine = new SimulationEngine(this, config::actionQueueLimit, config::planningHorizon,
 			config::memoryFactLimit, config::socialRadius, config::socialCooldown,
-			config::ambientConversationLines, 0x52554E45534C4F50L);
+			config::ambientConversationLines, System::currentTimeMillis, 0x52554E45534C4F50L);
 		ClientCollisionMap collisionMap = new ClientCollisionMap(client);
 		resourcePathfinder = new GridPathfinder(collisionMap);
 		resourceTracker = new SceneResourceTracker(client, collisionMap, resourcePathfinder);
 		engine.setResourceLocator(resourceTracker);
 		engine.setPathfinder(resourcePathfinder);
-		modelRouter = new AgentModelRouter(config, clientThread, llmHttpClient,
+		modelRouter = new AgentModelRouter(config, clientThread::invoke, llmHttpClient,
 			new AgentSkillRegistry(), engine, this::persistState);
 		overlayManager.add(overlay);
 		castRepository.start();
@@ -117,14 +117,19 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 		{
 			modelRouter.stop();
 		}
-		if (engine != null)
+		SimulationEngine engineRef = engine;
+		SceneResourceTracker trackerRef = resourceTracker;
+		clientThread.invoke(() ->
 		{
-			engine.cancelConversation();
-		}
-		if (resourceTracker != null)
-		{
-			resourceTracker.clear();
-		}
+			if (engineRef != null)
+			{
+				engineRef.cancelConversation();
+			}
+			if (trackerRef != null)
+			{
+				trackerRef.clear();
+			}
+		});
 		clientThread.invoke(puppetManager::deactivate);
 		overlayManager.remove(overlay);
 		castRepository.shutdown();
@@ -277,20 +282,27 @@ public class RuneSlopPlugin extends Plugin implements SimulationListener
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if (!RuneSlopConfig.GROUP.equals(event.getGroup()) || !loaded || engine == null)
+		if (!RuneSlopConfig.GROUP.equals(event.getGroup()))
 		{
 			return;
 		}
-		if ("population".equals(event.getKey()))
+		clientThread.invoke(() ->
 		{
-			boolean wasVisible = populationVisible;
-			if (wasVisible)
+			if (!loaded || engine == null)
 			{
-				hidePopulation();
+				return;
 			}
-			engine.load(engine.getCastState(), config.population());
-		}
-		refreshPopulationVisibility();
+			if ("population".equals(event.getKey()))
+			{
+				boolean wasVisible = populationVisible;
+				if (wasVisible)
+				{
+					hidePopulation();
+				}
+				engine.load(engine.getCastState(), config.population());
+			}
+			refreshPopulationVisibility();
+		});
 	}
 
 	private WorldSnapshot captureWorldSnapshot()

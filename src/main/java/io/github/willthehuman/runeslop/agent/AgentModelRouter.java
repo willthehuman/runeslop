@@ -14,32 +14,36 @@ import io.github.willthehuman.runeslop.sim.SimAction;
 import io.github.willthehuman.runeslop.sim.SimAgent;
 import io.github.willthehuman.runeslop.sim.SimulationEngine;
 import io.github.willthehuman.runeslop.sim.SocialRequestStatus;
-import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import net.runelite.client.callback.ClientThread;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 public class AgentModelRouter
 {
 	private static final int MAX_TOOL_CALLS = 8;
 
 	private final RuneSlopConfig config;
-	private final ClientThread clientThread;
+	private final Consumer<Runnable> clientInvoker;
 	private final LlmHttpClient httpClient;
 	private final AgentSkillRegistry skills;
 	private final SimulationEngine engine;
 	private final Runnable stateChanged;
 	private final AtomicInteger inFlight = new AtomicInteger();
-	private final Map<UUID, String> pendingDirectRequests = new HashMap<>();
+	private final Map<UUID, String> pendingDirectRequests = new ConcurrentHashMap<>();
 	private volatile boolean active;
 	private volatile int generation;
 
-	public AgentModelRouter(RuneSlopConfig config, ClientThread clientThread, LlmHttpClient httpClient,
+	public AgentModelRouter(RuneSlopConfig config, Consumer<Runnable> clientInvoker, LlmHttpClient httpClient,
 		AgentSkillRegistry skills, SimulationEngine engine, Runnable stateChanged)
 	{
 		this.config = config;
-		this.clientThread = clientThread;
+		this.clientInvoker = clientInvoker;
 		this.httpClient = httpClient;
 		this.skills = skills;
 		this.engine = engine;
@@ -93,6 +97,7 @@ public class AgentModelRouter
 		{
 			if (directRequest)
 			{
+				// Latest-wins: a newer direct message supersedes an older queued one for the same agent.
 				pendingDirectRequests.put(agent.getProfile().getId(), sanitizedMessage);
 			}
 			return;
@@ -166,7 +171,7 @@ public class AgentModelRouter
 					{
 						inFlight.updateAndGet(value -> Math.max(0, value - 1));
 					}
-					clientThread.invoke(() ->
+					clientInvoker.accept(() ->
 					{
 						if (active && generation == requestGeneration)
 						{
@@ -182,11 +187,11 @@ public class AgentModelRouter
 					{
 						inFlight.updateAndGet(value -> Math.max(0, value - 1));
 					}
-					clientThread.invoke(() ->
+					clientInvoker.accept(() ->
 					{
 						if (active && generation == requestGeneration)
 						{
-							fail(lane, agent, playerMessage, conversationRequest, directRequest);
+							fail(lane, agent, playerMessage, conversationRequest, directRequest, reason);
 						}
 					});
 				}
@@ -196,8 +201,8 @@ public class AgentModelRouter
 	private void apply(ModelLane lane, SimAgent agent, String playerMessage,
 		ConversationTurnRequest conversationRequest, boolean directRequest, LlmResponse response)
 	{
-		if (!active || conversationRequest != null
-			&& !engine.isConversationActive(conversationRequest.getConversationId()))
+		if (!active || (conversationRequest != null
+			&& !engine.isConversationActive(conversationRequest.getConversationId())))
 		{
 			agent.setSocialInFlight(false);
 			drainPendingDirect(agent);
@@ -288,8 +293,9 @@ public class AgentModelRouter
 	}
 
 	private void fail(ModelLane lane, SimAgent agent, String playerMessage,
-		ConversationTurnRequest conversationRequest, boolean directRequest)
+		ConversationTurnRequest conversationRequest, boolean directRequest, String reason)
 	{
+		log.debug("RuneSlop {} request failed for {}: {}", lane, agent.getProfile().getName(), reason);
 		if (!active)
 		{
 			return;
@@ -399,7 +405,7 @@ public class AgentModelRouter
 	private static String cleanDialogue(String value, String agentName, int max)
 	{
 		String clean = clean(value, max * 2).replaceAll("\\s+", " ").trim();
-		clean = clean.replaceFirst("(?i)^" + java.util.regex.Pattern.quote(agentName) + "\\s*:\\s*", "");
+		clean = clean.replaceFirst("(?i)^" + Pattern.quote(agentName) + "\\s*:\\s*", "");
 		if (clean.length() >= 2 && ((clean.startsWith("\"") && clean.endsWith("\""))
 			|| (clean.startsWith("'") && clean.endsWith("'"))))
 		{
@@ -411,7 +417,7 @@ public class AgentModelRouter
 	private static boolean toolAllowed(ModelLane lane, ConversationTurnRequest conversationRequest,
 		boolean directRequest, String name)
 	{
-		String normalized = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+		String normalized = name == null ? "" : name.toLowerCase(Locale.ROOT);
 		if (conversationRequest != null)
 		{
 			return "speak".equals(normalized) || "remember".equals(normalized) || "emote".equals(normalized);

@@ -1,17 +1,30 @@
 package io.github.willthehuman.runeslop.sim;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import net.runelite.api.coords.WorldPoint;
 
 public class SimulationEngine
 {
+	private static final long IN_FLIGHT_TIMEOUT_TICKS = 400;
+	private static final Pattern GREETING = Pattern.compile("\\b(hi|hello|hey|yo|hiya|sup)\\b");
+	private static final Pattern STOP_COMMAND = Pattern.compile("\\b(stop following|stop follow|stop it|quit following|"
+		+ "don't follow|dont follow|leave me alone|go back|go do your own thing|do your own thing|you can stop)\\b");
+	private static final Pattern FOLLOW_COMMAND = Pattern.compile("\\b(follow me|come with me|come along)\\b");
+	private static final Pattern FISH_COMMAND = Pattern.compile("\\b(go fish|start fishing|do some fishing|fish with me)\\b");
+	private static final Pattern WOODCUT_COMMAND = Pattern.compile("\\b(go woodcut|start woodcutting|"
+		+ "chop (a |the )?(tree|willow)|cut (a |the )?(tree|willow))\\b");
+	private static final Pattern BANK_COMMAND = Pattern.compile("\\b(bank stand|go to the bank|go bank)\\b");
+	private static final Pattern IDLE_COMMAND = Pattern.compile("\\b(wait here|stay here|go idle|do nothing)\\b");
+	private static final Pattern EMOTE_COMMAND = Pattern.compile("\\b(wave|dance|do an emote)\\b");
+	private static final Pattern GENERAL_COMMAND = Pattern.compile("\\b(do something|choose something to do|go somewhere)\\b");
+
 	private final SimulationListener listener;
 	private final IntSupplier queueLimit;
 	private final IntSupplier planningMinutes;
@@ -19,6 +32,7 @@ public class SimulationEngine
 	private final IntSupplier socialRadius;
 	private final IntSupplier socialCooldownSeconds;
 	private final IntSupplier ambientConversationLines;
+	private final LongSupplier clock;
 	private final List<SimAgent> agents = new ArrayList<>();
 	private Random random;
 	private CastState castState;
@@ -34,12 +48,12 @@ public class SimulationEngine
 	public SimulationEngine(SimulationListener listener, IntSupplier queueLimit,
 		IntSupplier planningMinutes, IntSupplier memoryLimit, long seed)
 	{
-		this(listener, queueLimit, planningMinutes, memoryLimit, () -> 12, () -> 10, () -> 3, seed);
+		this(listener, queueLimit, planningMinutes, memoryLimit, () -> 12, () -> 10, () -> 3, System::currentTimeMillis, seed);
 	}
 
 	public SimulationEngine(SimulationListener listener, IntSupplier queueLimit,
 		IntSupplier planningMinutes, IntSupplier memoryLimit, IntSupplier socialRadius,
-		IntSupplier socialCooldownSeconds, IntSupplier ambientConversationLines, long seed)
+		IntSupplier socialCooldownSeconds, IntSupplier ambientConversationLines, LongSupplier clock, long seed)
 	{
 		this.listener = listener;
 		this.queueLimit = queueLimit;
@@ -48,6 +62,7 @@ public class SimulationEngine
 		this.socialRadius = socialRadius;
 		this.socialCooldownSeconds = socialCooldownSeconds;
 		this.ambientConversationLines = ambientConversationLines;
+		this.clock = clock;
 		this.random = new Random(seed);
 	}
 
@@ -106,7 +121,7 @@ public class SimulationEngine
 
 	public List<SimAgent> getAgents()
 	{
-		return Collections.unmodifiableList(agents);
+		return new ArrayList<>(agents);
 	}
 
 	public CastState getCastState()
@@ -162,7 +177,7 @@ public class SimulationEngine
 		{
 			return;
 		}
-		long now = System.currentTimeMillis();
+		long now = clock.getAsLong();
 		long cooldown = Math.max(0, socialCooldownSeconds.getAsInt()) * 1_000L;
 		List<AgentPair> pairs = new ArrayList<>();
 		for (int i = 0; i < agents.size(); i++)
@@ -321,7 +336,19 @@ public class SimulationEngine
 
 	private void advanceConversation()
 	{
-		if (conversation == null || conversation.requestInFlight || tickCount < conversation.replyDueTick)
+		if (conversation == null)
+		{
+			return;
+		}
+		if (conversation.requestInFlight)
+		{
+			if (tickCount >= conversation.requestDeadlineTick + IN_FLIGHT_TIMEOUT_TICKS)
+			{
+				conversationTurnFailed(conversation.id);
+			}
+			return;
+		}
+		if (tickCount < conversation.replyDueTick)
 		{
 			return;
 		}
@@ -359,7 +386,7 @@ public class SimulationEngine
 			return;
 		}
 		conversation.lines.add(new ConversationLine(agent.getProfile().getName(), action.getText()));
-		long now = System.currentTimeMillis();
+		long now = clock.getAsLong();
 		agent.setLastSocialAt(now);
 		conversation.recipient.setLastSocialAt(now);
 		conversation.requestInFlight = false;
@@ -400,7 +427,7 @@ public class SimulationEngine
 			return;
 		}
 		String reply;
-		if (lower.contains("hi") || lower.contains("hello") || lower.contains("hey"))
+		if (GREETING.matcher(lower).find())
 		{
 			String[] greetings = {"hey", "yo", "hiya", "sup"};
 			reply = greetings[Math.floorMod(agent.getProfile().getName().hashCode(), greetings.length)];
@@ -527,43 +554,40 @@ public class SimulationEngine
 
 	private static boolean mentionsAgent(String lowerMessage, SimAgent agent)
 	{
-		String name = agent.getProfile().getName().toLowerCase(Locale.ROOT);
-		return Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(name) + "(?![a-z0-9_])")
-			.matcher(lowerMessage).find();
+		return agent.getNamePattern().matcher(lowerMessage).find();
 	}
 
 	private static CommandType commandType(String lowerMessage)
 	{
-		if (lowerMessage.matches(".*\\b(stop following|stop follow|stop it|quit following|don't follow|dont follow|"
-			+ "leave me alone|go back|go do your own thing|do your own thing|you can stop|stop)\\b.*"))
+		if (STOP_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.STOP_FOLLOWING;
 		}
-		if (lowerMessage.matches(".*\\b(follow me|come with me|come along)\\b.*"))
+		if (FOLLOW_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.FOLLOW;
 		}
-		if (lowerMessage.matches(".*\\b(go fish|start fishing|do some fishing|fish with me)\\b.*"))
+		if (FISH_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.FISH;
 		}
-		if (lowerMessage.matches(".*\\b(go woodcut|start woodcutting|chop (a |the )?(tree|willow)|cut (a |the )?(tree|willow))\\b.*"))
+		if (WOODCUT_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.WOODCUT;
 		}
-		if (lowerMessage.matches(".*\\b(bank stand|go to the bank|go bank)\\b.*"))
+		if (BANK_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.BANK_STAND;
 		}
-		if (lowerMessage.matches(".*\\b(wait here|stay here|go idle|do nothing)\\b.*"))
+		if (IDLE_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.IDLE;
 		}
-		if (lowerMessage.matches(".*\\b(wave|dance|do an emote)\\b.*"))
+		if (EMOTE_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.EMOTE;
 		}
-		if (lowerMessage.matches(".*\\b(do something|choose something to do|go somewhere)\\b.*"))
+		if (GENERAL_COMMAND.matcher(lowerMessage).find())
 		{
 			return CommandType.GENERAL;
 		}

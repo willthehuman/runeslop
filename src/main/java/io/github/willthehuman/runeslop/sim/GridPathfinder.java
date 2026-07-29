@@ -4,9 +4,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
 import net.runelite.api.CollisionDataFlag;
 import net.runelite.api.coords.WorldPoint;
 
@@ -154,6 +156,7 @@ public class GridPathfinder implements Pathfinder
 		Map<Long, Long> cameFrom = new HashMap<>();
 		Map<Long, Integer> gScore = new HashMap<>();
 		PriorityQueue<long[]> open = new PriorityQueue<>(Comparator.comparingLong(node -> node[1]));
+		Set<Long> closed = new HashSet<>();
 
 		long start = key(from.getX(), from.getY());
 		long target = key(goal.getX(), goal.getY());
@@ -164,6 +167,10 @@ public class GridPathfinder implements Pathfinder
 		while (!open.isEmpty() && expansions++ < MAX_EXPANSIONS)
 		{
 			long current = open.poll()[0];
+			if (!closed.add(current))
+			{
+				continue;
+			}
 			if (current == target)
 			{
 				return reconstruct(cameFrom, current, plane);
@@ -321,12 +328,12 @@ public class GridPathfinder implements Pathfinder
 
 	private boolean standable(int x, int y, int plane)
 	{
-		return collision.isStandable(new WorldPoint(x, y, plane));
+		return collision.isStandable(x, y, plane);
 	}
 
 	private int flags(int x, int y, int plane)
 	{
-		return collision.flagsAt(new WorldPoint(x, y, plane));
+		return collision.flagsAt(x, y, plane);
 	}
 
 	private static boolean clear(int flags, int mask)

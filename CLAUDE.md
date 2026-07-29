@@ -50,7 +50,7 @@ the model router and puppets.
 - `SimAgent` holds an action queue (`Deque<SimAction>`), interpolated movement, and
   in-flight flags. One game tick = the unit of simulation; `secondsToTicks` ≈ 1.67
   ticks/sec. `enqueueFirst` can interrupt the current action (e.g. for speech).
-- `DraynorMap`/`DraynorLocation` define authored named destinations and pathing;
+- `DraynorLocation` defines authored named destinations;
   `ActivityType` enumerates what agents do (BANK_STAND, WOODCUT, FISH, IDLE, NAVIGATE,
   FOLLOW, EMOTE, SPEAK). `CuratedCast` is the built-in default roster; `CastState`/`AgentRecord`
   /`AgentProfile`/`AgentMemory` are the serialized persistent state.
@@ -88,7 +88,7 @@ corrupt files are moved aside and a curated cast is used.
 ## Conventions specific to this repo
 
 - Keep `sim/` free of RuneLite-client and network dependencies so it stays unit-testable
-  (see `SimulationEngineTest`, `DraynorMapTest`). Push client/IO concerns into the
+  (see `SimulationEngineTest`). Push client/IO concerns into the
   plugin, `render/`, `llm/`, and `persistence/`.
 - The fallback path is not optional polish — every LLM request must have a deterministic
   fallback so the cast keeps behaving when models are off/slow/failing.

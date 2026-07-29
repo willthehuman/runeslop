@@ -18,9 +18,7 @@ final class OverheadTextLayout
 			moved = false;
 			for (Rectangle other : occupied)
 			{
-				Rectangle padded = new Rectangle(other.x - gap, other.y - gap,
-					other.width + gap * 2, other.height + gap * 2);
-				if (placed.intersects(padded))
+				if (intersectsPadded(placed, other, gap))
 				{
 					placed.y = other.y - gap - placed.height;
 					moved = true;
@@ -30,5 +28,19 @@ final class OverheadTextLayout
 		}
 		while (moved);
 		return placed;
+	}
+
+	private static boolean intersectsPadded(Rectangle placed, Rectangle other, int gap)
+	{
+		int paddedWidth = other.width + gap * 2;
+		int paddedHeight = other.height + gap * 2;
+		if (paddedWidth <= 0 || paddedHeight <= 0 || placed.width <= 0 || placed.height <= 0)
+		{
+			return false;
+		}
+		return placed.x < other.x - gap + paddedWidth
+			&& other.x - gap < placed.x + placed.width
+			&& placed.y < other.y - gap + paddedHeight
+			&& other.y - gap < placed.y + placed.height;
 	}
 }

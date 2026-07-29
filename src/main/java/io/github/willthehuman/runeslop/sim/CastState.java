@@ -40,9 +40,20 @@ public class CastState
 			// Reject stale saves whose fields no longer deserialize (e.g. an AppearancePreset
 			// that was removed becomes null via Gson); the loader then regenerates the cast.
 			if (agent == null || agent.getHome() == null || agent.getProfile() == null
-				|| agent.getProfile().getId() == null || agent.getProfile().getAppearance() == null)
+				|| agent.getProfile().getId() == null || agent.getProfile().getAppearance() == null
+				|| agent.getProfile().getName() == null || agent.getProfile().getName().trim().isEmpty())
 			{
 				return false;
+			}
+			if (agent.getQueuedActions() != null)
+			{
+				for (SimAction action : agent.getQueuedActions())
+				{
+					if (action == null || action.getType() == null)
+					{
+						return false;
+					}
+				}
 			}
 		}
 		return true;

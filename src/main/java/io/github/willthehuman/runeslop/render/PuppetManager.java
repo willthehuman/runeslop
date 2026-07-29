@@ -187,7 +187,6 @@ public class PuppetManager
 		object.setOrientation(0);
 		object.setRadius(60);
 		object.setDrawFrontTilesFirst(true);
-		object.setShouldLoop(true);
 		return new Puppet(object, agent.getPosition(), client.getGameCycle(), model != null, baseNpcId, tool);
 	}
 
